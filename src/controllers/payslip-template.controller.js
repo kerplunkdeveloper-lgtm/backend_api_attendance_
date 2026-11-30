@@ -1,6 +1,7 @@
 const payslipTemplateService = require("../services/payslip-template.service");
 const { sendControllerError } = require("../utils/controllerError");
 const { assertStorageAvailable, addStorageObject } = require("../services/storage-quota.service");
+const { uploadBuffer: uploadS3Buffer, getDownloadUrl } = require("../config/s3");
 
 class PayslipTemplateController {
   async getPresets(req, res) {
@@ -66,14 +67,20 @@ class PayslipTemplateController {
 
       await assertStorageAvailable(req.user.organizationId, req.file.size || req.file.buffer.length);
 
-      const cloudinary = require("../config/cloudinary");
-      const uploaded = await cloudinary.uploadBuffer(req.file.buffer, {
-        folder: `workpulse/${req.user.organizationId}/payslip-assets`,
-        resource_type: "image",
-        transformation: [{ width: 1200, height: 1200, crop: "limit", quality: "auto", fetch_format: "auto" }],
+      const organizationId = req.user.organizationId;
+      const uploaded = await uploadS3Buffer(req.file.buffer, {
+        organizationId,
+        folder: "payslip-assets",
+        contentType: req.file.mimetype,
       });
-      const assetUrl = uploaded.secure_url || uploaded.url;
-      await addStorageObject({ organizationId: req.user.organizationId, provider: "cloudinary", storageKey: uploaded.public_id, bytes: uploaded.bytes || req.file.buffer.length, mimeType: req.file.mimetype, purpose: "payslip-assets" });
+      const provider = "s3";
+      const storageKey = uploaded.key;
+      const bytes = uploaded.bytes || req.file.buffer.length;
+      // Keep a durable reference in the template; only expose a temporary
+      // signed URL to the browser and PDF renderer.
+      const assetUrl = `s3://${uploaded.bucket}/${uploaded.key}`;
+
+      await addStorageObject({ organizationId, provider, storageKey, bytes, mimeType: req.file.mimetype, purpose: "payslip-assets" });
 
       const { assetType } = req.body; // 'logo' or 'signature'
       const updateData = {};
@@ -84,14 +91,17 @@ class PayslipTemplateController {
       }
 
       const updated = await payslipTemplateService.upsertOrganizationTemplate(
-        req.user.organizationId,
+        organizationId,
         updateData,
       );
+
+      const previewUrl = await getDownloadUrl(storageKey, 300, organizationId);
+      const previewTemplate = await payslipTemplateService.getOrganizationTemplate(organizationId);
 
       return res.status(200).json({
         success: true,
         message: `${assetType === "signature" ? "Authorized Signature" : "Company Logo"} uploaded successfully`,
-        data: { url: assetUrl, template: updated },
+        data: { url: previewUrl, template: previewTemplate },
       });
     } catch (err) {
       return sendControllerError(res, err, { fallbackStatus: 500 });

@@ -42,6 +42,10 @@ const validateEnvironment = () => {
   requiredOneOf(["DATABASE_URL"]);
   if (process.env.NODE_ENV !== "production") return;
 
+  // S3 is the canonical production asset store. Cloudinary remains supported
+  // only for reading/migrating legacy records.
+  process.env.STORAGE_PROVIDER ||= "s3";
+
   // Railway currently has no FRONTEND_URL variable. Keep the canonical app
   // origin as a secure default so CORS and cookie-CSRF checks remain exact,
   // while still allowing an environment override for future custom domains.
@@ -62,10 +66,14 @@ const validateEnvironment = () => {
   // Database — direct URL needed for Prisma migrations over pooled Neon
   requiredOneOf(["DIRECT_URL", "DATABASE_URL"]);
 
-  // File storage — missing this makes all uploads fail silently
-  requiredOneOf(["CLOUDINARY_CLOUD_NAME"]);
-  requiredOneOf(["CLOUDINARY_API_KEY"]);
-  requiredOneOf(["CLOUDINARY_API_SECRET"]);
+  // File storage — S3 uses the server's default AWS credential chain/IAM role.
+  if (String(process.env.STORAGE_PROVIDER).toLowerCase() === "s3") {
+    requiredOneOf(["S3_BUCKET_NAME", "AWS_S3_BUCKET"]);
+  } else {
+    requiredOneOf(["CLOUDINARY_CLOUD_NAME"]);
+    requiredOneOf(["CLOUDINARY_API_KEY"]);
+    requiredOneOf(["CLOUDINARY_API_SECRET"]);
+  }
 
   // Payment gateway
   requiredOneOf(["RAZORPAY_KEY_ID"]);

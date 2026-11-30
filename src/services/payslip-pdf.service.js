@@ -205,14 +205,19 @@ async function generatePayslipPdf(details) {
     if (showAttendance) {
       doc.roundedRect(L, curY, W, attH, 6).fillAndStroke("#ffffff", C.border);
 
-    const attCols = 7;
+    const attCols = 8;
     const attColW = W / attCols;
+    const lateMinutes = Number(details.attendance?.lateMinutes || 0);
+    const shortfallMinutes = Number(details.attendance?.shortfallMinutes || 0);
+    const shortHoursDays = Number(details.attendance?.shortHoursDays || 0);
+    const minutesLabel = (minutes) => `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
     const attItems = [
       { label: "Working Days", val: details.attendance?.workingDays ?? 0, color: C.ink },
       { label: "Present Days", val: details.attendance?.presentDays ?? 0, color: C.success },
       { label: "Paid Leaves", val: details.attendance?.paidLeaveDays ?? 0, color: C.primary },
       { label: "Loss of Pay (LOP)", val: details.attendance?.unpaidLeaveDays ?? 0, color: C.danger },
-      { label: "Late Marks", val: details.attendance?.lateCount ?? 0, color: "#ea580c" },
+      { label: "Late (count / time)", val: `${details.attendance?.lateCount ?? 0} / ${minutesLabel(lateMinutes)}`, color: "#ea580c" },
+      { label: "Short Hours", val: `${shortHoursDays}d / ${minutesLabel(shortfallMinutes)}`, color: "#7c3aed" },
       { label: "Permission Hrs", val: `${details.attendance?.permissionHours ?? 0}h`, color: C.body },
       { label: "Overtime Hrs", val: `${details.attendance?.overtimeHours ?? 0}h`, color: C.primary },
     ];

@@ -119,9 +119,19 @@ class DayOffWorkService {
       prisma.dayOffWorkRequest.groupBy({ by: ["status"], where: visible, _count: { _all: true } }),
     ]);
 
+    // A day-off approval only authorizes punching on the requested local
+    // calendar date. Once that date has ended, the reviewer must use an
+    // attendance correction workflow instead of approving a stale request.
+    const today = await getOrgDateOnly(organizationId, new Date());
+    const approvalWindowClosed = (date) => new Date(date).getTime() < today.getTime();
+    const enrichedRecords = records.map((record) => ({
+      ...record,
+      approvalWindowClosed: record.status === "PENDING" && approvalWindowClosed(record.date),
+    }));
+
     const counts = { PENDING: 0, APPROVED: 0, REJECTED: 0 };
     for (const row of grouped) counts[row.status] = row._count._all;
-    return { records, total, page: curPage, totalPages: Math.ceil(total / take) || 1, counts };
+    return { records: enrichedRecords, total, page: curPage, totalPages: Math.ceil(total / take) || 1, counts };
   }
 
   async reviewRequest(requestId, organizationId, reviewerUserId, { status, reviewNote } = {}, reviewerRole = "COMPANY_ADMIN") {
@@ -137,6 +147,17 @@ class DayOffWorkService {
       throw fail("You cannot approve your own request.", 403);
     }
     assertCanReview(request.employee?.user?.role, reviewerRole);
+
+    if (status === "APPROVED") {
+      const today = await getOrgDateOnly(organizationId, new Date());
+      if (new Date(request.date).getTime() < today.getTime()) {
+        throw fail(
+          `This request is for ${dateLabel(request.date)}, and that workday has ended. It cannot be approved now. Ask the employee to submit an attendance correction if they worked.`,
+          409,
+          "DAY_OFF_APPROVAL_WINDOW_CLOSED",
+        );
+      }
+    }
 
     const updated = await prisma.dayOffWorkRequest.update({
       where: { id: requestId },

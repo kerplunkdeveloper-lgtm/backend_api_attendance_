@@ -14,6 +14,11 @@ const morgan = require("morgan");
 const { isConfigured: cloudinaryConfigured } = require("./config/cloudinary");
 const { pingRedis } = require("./config/redis");
 
+const storageProvider = String(process.env.STORAGE_PROVIDER || "s3").toLowerCase();
+const storageConfigured = storageProvider === "s3"
+  ? Boolean(process.env.S3_BUCKET_NAME || process.env.AWS_S3_BUCKET)
+  : cloudinaryConfigured;
+
 const authRoutes = require("./routes/auth.routes");
 const departmentRoutes = require("./routes/department.routes");
 const branchRoutes = require("./routes/branch.routes");
@@ -297,7 +302,7 @@ app.get(["/health", "/api/health"], (req, res) => {
   res.json({
     success: true,
     message: "Attendance API is running",
-    services: { storage: cloudinaryConfigured ? "configured" : "not_configured" },
+    services: { storage: storageConfigured ? storageProvider : "not_configured" },
     endpointAudit: { url: "/api/health/endpoints", registeredRouteGroups: API_ROUTE_GROUPS.length },
   });
 });
@@ -317,7 +322,7 @@ app.get(["/health/endpoints", "/api/health/endpoints"], async (req, res) => {
     success: healthy,
     message: healthy ? "API route inventory is healthy" : "API route inventory found a database readiness problem",
     checkedAt: new Date().toISOString(), durationMs: Date.now() - startedAt,
-    services: { api: "running", database, storage: cloudinaryConfigured ? "configured" : "not_configured" },
+    services: { api: "running", database, storage: storageConfigured ? storageProvider : "not_configured" },
     summary: { registeredRouteGroups: routeGroups.length, registered: routeGroups.length, failed: 0, limitation: "State-changing endpoints require contract-specific credentials and payloads." },
     routes: routeGroups,
   });
@@ -356,7 +361,7 @@ app.get(["/api/db-status", "/api/ready"], async (req, res) => {
           success: false,
           database: checks.database,
           redis: checks.redis,
-          storage: cloudinaryConfigured ? "configured" : "not_configured",
+          storage: storageConfigured ? storageProvider : "not_configured",
           reason: "Redis is required for production readiness.",
         });
       }
@@ -365,11 +370,11 @@ app.get(["/api/db-status", "/api/ready"], async (req, res) => {
       success: true,
       database: checks.database,
       redis: checks.redis,
-      storage: cloudinaryConfigured ? "configured" : "not_configured",
+      storage: storageConfigured ? storageProvider : "not_configured",
     });
   } catch (err) {
     console.error("[readiness] database check failed:", err.message);
-    res.status(503).json({ success: false, ...checks });
+    res.status(503).json({ success: false, ...checks, storage: storageConfigured ? storageProvider : "not_configured" });
   } finally {
     clearTimeout(timeout);
   }

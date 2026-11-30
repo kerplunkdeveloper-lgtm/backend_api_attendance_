@@ -11,6 +11,7 @@ const statutoryService = require("./statutory.service");
 const { normalizeSplit, buildSalaryBreakdown } = require("../utils/salarySplit");
 const { getScheduledDurationMinutes } = require("../utils/shiftCalculator");
 const { calculatePauseDeduction, applyPauseDailyCap } = require("../utils/pauseDeduction");
+const { resolveStoredAssetUrl } = require("./payslip-template.service");
 
 // Payroll preview must remain usable while an additive payroll migration is
 // being rolled out. Prisma reports both a missing table and a missing column
@@ -1514,9 +1515,15 @@ class PayrollService {
     const gross = Number(payslip.grossSalary || (Number(payslip.baseSalary) + Number(payslip.allowancesTotal) + Number(payslip.overtimePay)));
     const net = Number(payslip.netSalary);
 
-    const template = await prisma.payslipTemplate.findUnique({
+    const storedTemplate = await prisma.payslipTemplate.findUnique({
       where: { organizationId },
     });
+    const template = storedTemplate
+      ? {
+          ...storedTemplate,
+          signatureImageUrl: await resolveStoredAssetUrl(storedTemplate.signatureImageUrl, organizationId),
+        }
+      : null;
 
     const companyDisplayName = template?.companyName || payslip.organization.name || "Clocked Enterprise";
     const companyDisplayAddress = template?.addressLine1
@@ -1646,6 +1653,8 @@ class PayrollService {
         unpaidLeaveDays: Number(payslip.unpaidLeaveDays),
         lopDeduction: Number(payslip.unpaidLeaveDeduction || 0),
         hoursShortfallDeduction: Number(payslip.hoursShortfallDeduction || 0),
+        shortfallMinutes: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.reduce((sum, row) => sum + Number(row.shortfallMinutes || 0), 0) : 0,
+        shortHoursDays: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.filter((row) => Number(row.shortfallMinutes || 0) > 0).length : 0,
         overtimeHours: Number(payslip.overtimeHours),
         overtimeMinutes: Math.round(Number(payslip.overtimeHours || 0) * 60),
         overtimePay: Number(payslip.overtimePay || 0),
