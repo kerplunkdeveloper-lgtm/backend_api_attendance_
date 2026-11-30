@@ -119,7 +119,7 @@ class NotificationService {
       });
       if (!employee) return 0;
 
-      const roles = requiresAdminReview(employee.user?.role) ? ADMIN_ROLES : [...ADMIN_ROLES, "MANAGER", "HR"];
+      const roles = requiresAdminReview(employee.user?.role) ? ADMIN_ROLES : [...ADMIN_ROLES, "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
       const where = { organizationId, isActive: true, role: { in: roles } };
       if (employee.userId) where.id = { not: employee.userId };
       const reviewers = await prisma.user.findMany({ where, select: { id: true }, take: 200 });
@@ -155,7 +155,7 @@ class NotificationService {
         where: {
           organizationId,
           isActive: true,
-          role: { in: ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"] },
+          role: { in: ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"] },
           ...(employee.userId ? { id: { not: employee.userId } } : {}),
         },
         select: { id: true },

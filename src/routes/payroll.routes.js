@@ -54,56 +54,56 @@ router.post("/payslip-requests", payrollController.requestPayslip);
 // Salary Structure Configuration (Company Admin & Manager)
 router.post(
   "/salary-structure",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.upsertSalaryStructure,
 );
 router.get(
   "/cycle",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getPayrollCycle,
 );
 
 router.post(
   "/salary-structure/bulk",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.bulkUpsertSalaryStructures,
 );
 router.get(
   "/salary-structure/:employeeId",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getSalaryStructure,
 );
 
 // Live Attendance-Driven Payroll Calculator Preview
 router.get(
   "/calculate",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.calculate,
 );
 
 // Generate Monthly Payslips for Organization
 router.post(
   "/generate",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.generate,
 );
 router.post(
   "/generate/async",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.generateAsync,
 );
 
 // List Organization Payslips
 router.get(
   "/payslips",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getPayslips,
 );
 
 // Must stay before /payslips/:id so the export path is not treated as a payslip id.
 router.get(
   "/payslips/export.pdf",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getPayrollExportPdf,
 );
 
@@ -117,49 +117,49 @@ router.get("/payslips/:id", payrollController.getPayslipDetails);
 // Individual Payslip Status Update
 router.patch(
   "/payslips/:id/status",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.updateStatus,
 );
 
 // Distribute one approved payslip and notify only that employee.
 router.post(
   "/payslips/:id/disburse",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.disburseIndividual,
 );
 
 // Payroll Approval Workflow: Batch Approve
 router.post(
   "/approve-batch",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.approveBatch,
 );
 
 // Payroll Approval Workflow: Batch Disburse
 router.post(
   "/disburse-batch",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
   payrollController.disburseBatch,
 );
 
 // Payroll Analytics & Compliance Reports
 router.get(
   "/reports",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getReports,
 );
 
 // Employee Salary History & Audit Trail
 router.get(
   "/salary-history/:employeeId",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.getSalaryHistory,
 );
 
 // Record New Salary Revision
 router.post(
   "/salary-revision",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payrollController.recordSalaryRevision,
 );
 
@@ -173,21 +173,21 @@ router.get("/templates", payslipTemplateController.getTemplate);
 // Save / customize company template
 router.post(
   "/templates",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payslipTemplateController.saveTemplate,
 );
 
 // Reset company template to system preset
 router.post(
   "/templates/reset",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   payslipTemplateController.resetPreset,
 );
 
 // Upload Logo or Authorized Signature Stamp image
 router.post(
   "/templates/upload-asset",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"),
   assetUpload.single("file"),
   (req, res, next) => {
     try { if (req.file) assertRealImage(req.file); next(); } catch (error) { next(error); }
@@ -198,7 +198,7 @@ router.post(
 // Upload Custom HTML Payslip Template file
 router.post(
   "/templates/upload-html",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER"),
   htmlUpload.single("file"),
   payslipTemplateController.uploadHtmlTemplate,
 );

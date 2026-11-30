@@ -13,7 +13,7 @@ const { presentEmployeeImage } = require("../utils/privateMediaUrls");
 
 // HR has the same employee-leave management access as a manager. Approval-chain
 // rules still keep requests raised by HR/admin accounts admin-only.
-const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 
 /** Statuses that still occupy leave balance and block an overlapping request. */
 const BLOCKING_STATUSES = ["PENDING", "APPROVED"];

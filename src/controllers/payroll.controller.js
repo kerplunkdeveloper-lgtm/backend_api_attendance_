@@ -218,7 +218,7 @@ class PayrollController {
         where: {
           organizationId: req.user.organizationId,
           isActive: true,
-          role: { in: ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"] },
+          role: { in: ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"] },
         },
         select: { id: true },
       });

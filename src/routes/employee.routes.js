@@ -39,14 +39,14 @@ router.get(
 
 router.get(
   "/",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeController.list,
 );
 
 // Preview the next company-wide employee code before the employee is saved.
 router.get(
   "/next-code",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeController.nextCode,
 );
 
@@ -66,19 +66,19 @@ router.get(
 // Must stay above "/:id" or the word "documents" is treated as an employee id.
 router.get(
   "/documents/missing",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeDocumentController.getMissingSummary,
 );
 
 router.get(
   "/documents/pending",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeDocumentController.getPendingDocuments,
 );
 
 router.get(
   "/:id",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeController.getById,
 );
 

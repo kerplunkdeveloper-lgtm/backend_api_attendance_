@@ -42,20 +42,20 @@ router.post("/apply", receiptUpload, expenseController.createClaim);
 router.get("/my", expenseController.listMyClaims);
 
 // Summary KPIs — org-wide spend figures
-router.get("/summary", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"), expenseController.getSummary);
+router.get("/summary", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "MANAGER"), expenseController.getSummary);
 router.get("/:id/receipt", expenseController.getReceipt);
 
 // View claims (all for manager/admin, personal for employee)
 router.get("/", expenseController.listOrganizationClaims);
 router.patch(
   "/:id/review",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "MANAGER"),
   validate(schemas.reviewRequest),
   expenseController.reviewClaim,
 );
 router.put(
   "/:id/review",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "MANAGER"),
   validate(schemas.reviewRequest),
   expenseController.reviewClaim,
 );

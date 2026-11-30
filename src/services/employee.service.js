@@ -365,7 +365,7 @@ const getEmployees = async (organizationId, query = {}, actorRole = "EMPLOYEE") 
   const skip = (page - 1) * take;
   const where = { organizationId, deletedAt: null };
   const VALID_STATUSES = ["ACTIVE", "INACTIVE", "TERMINATED", "PROBATION", "NOTICE_PERIOD"];
-  const VALID_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR", "EMPLOYEE"];
+  const VALID_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR", "EMPLOYEE"];
   const asText = (v) => (typeof v === "string" ? v.trim() : "");
   // WORKING = everyone still employed (active, probation, serving notice), for pickers and headcounts.
   if (asText(query.status) === "WORKING") where.status = { in: WORKING_STATUSES };

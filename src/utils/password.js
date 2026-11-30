@@ -18,14 +18,20 @@ const resolveAssignableRole = (requestedRole, actorRole = "COMPANY_ADMIN", optio
     throw error;
   }
 
-  if (!["EMPLOYEE", "MANAGER", "HR", "COMPANY_ADMIN"].includes(requested)) {
-    const error = new Error("Role must be EMPLOYEE, MANAGER, HR or COMPANY_ADMIN");
+  if (!["EMPLOYEE", "MANAGER", "HR", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "COMPANY_ADMIN"].includes(requested)) {
+    const error = new Error("Role must be EMPLOYEE, MANAGER, HR, FINANCE_PAYROLL_ADMIN, DEPARTMENT_MANAGER, TEAM_LEADER or COMPANY_ADMIN");
     error.statusCode = 400;
     throw error;
   }
 
   if (requested === "COMPANY_ADMIN" && actorRole !== "COMPANY_ADMIN") {
     const error = new Error("Only a company admin can assign the company admin role");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (requested === "FINANCE_PAYROLL_ADMIN" && !["SUPER_ADMIN", "COMPANY_ADMIN"].includes(actorRole)) {
+    const error = new Error("Only a company admin can assign the finance / payroll admin role");
     error.statusCode = 403;
     throw error;
   }

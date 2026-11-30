@@ -59,7 +59,7 @@ router.get("/:attendanceId/breaks", attendanceController.getBreakDetails);
 router.get("/today", attendanceController.getTodayStatus);
 
 // Where everyone punched today. Locations are for admins and HR only.
-router.get("/live-today", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), attendanceController.getLiveToday);
+router.get("/live-today", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"), attendanceController.getLiveToday);
 
 // Personal attendance history
 router.get("/my", attendanceController.getMyAttendance);
@@ -77,19 +77,19 @@ router.get(
 // Today's attendance for each branch (present / total, leave, off, absent)
 router.get(
   "/branch-summary",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   attendanceController.getBranchSummary,
 );
 
 // All org attendance logs (filterable)
 router.get(
   "/",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   attendanceController.getAllAttendance,
 );
 router.get(
   "/all",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   attendanceController.getAllAttendance,
 );
 

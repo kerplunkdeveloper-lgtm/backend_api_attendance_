@@ -11,7 +11,7 @@ const dayOffWorkService = require("./dayoff-work.service");
 const compOffService = require("./compoff.service");
 const loanService = require("./loan.service");
 
-const REVIEWER_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const REVIEWER_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"];
 const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
 const MAX_ITEMS = 100;
 

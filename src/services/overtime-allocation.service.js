@@ -2,7 +2,7 @@ const prisma = require("../config/database");
 const policyService = require("./policy.service");
 const { getPayrollPeriod } = require("../utils/payrollCycle");
 
-const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR"];
 const MINUTES_PER_LEAVE_DAY = 8 * 60;
 const OT_LEAVE_CODE = "OTL";
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
