@@ -60,9 +60,9 @@ describe("security audit regressions", () => {
     assert.match(db, /omit: \{\n\s*user: \{ passwordHash: true, twoFactorSecret: true, twoFactorBackupCodes: true, twoFactorLastStep: true, emailVerificationCodeHash: true \}/);
   });
 
-  it("limits org-wide expense totals to admins and HR", () => {
+  it("limits org-wide expense totals to approved reviewers", () => {
     const routes = read("../src/routes/expense.routes.js");
-    assert.match(routes, /router\.get\("\/summary", authorizeRoles\("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"\)/);
+    assert.match(routes, /router\.get\("\/summary", authorizeRoles\("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "MANAGER"\)/);
   });
 
   it("rate-limits plan unlock attempts", () => {
