@@ -1,4 +1,10 @@
 const prisma = require("../config/database");
+const { getDownloadUrl } = require("../config/s3");
+
+const resolveStoredAssetUrl = async (value, organizationId) => {
+  const match = String(value || "").match(/^s3:\/\/[^/]+\/(.+)$/);
+  return match ? getDownloadUrl(match[1], 300, organizationId) : value;
+};
 
 const DEFAULT_PRESETS = [
   {
@@ -128,6 +134,12 @@ class PayslipTemplateService {
       });
     }
 
+    if (template?.signatureImageUrl) {
+      return {
+        ...template,
+        signatureImageUrl: await resolveStoredAssetUrl(template.signatureImageUrl, organizationId),
+      };
+    }
     return template;
   }
 
@@ -135,6 +147,15 @@ class PayslipTemplateService {
    * Upsert custom template settings for organization
    */
   async upsertOrganizationTemplate(organizationId, data) {
+    const existing = await prisma.payslipTemplate.findUnique({ where: { organizationId }, select: { signatureImageUrl: true } });
+    const submittedSignature = data.signatureImageUrl;
+    // The UI receives a short-lived S3 preview URL. Never replace the durable
+    // s3:// reference with that temporary URL when the template is saved.
+    const signatureImageUrl = existing?.signatureImageUrl?.startsWith("s3://") && /^https?:\/\//i.test(String(submittedSignature || ""))
+      ? existing.signatureImageUrl
+      : submittedSignature !== undefined
+        ? submittedSignature
+        : existing?.signatureImageUrl || null;
     const payload = {
       name: data.name || "Custom Payslip Template",
       templateKey: data.templateKey || "MODERN_CORPORATE",
@@ -159,7 +180,7 @@ class PayslipTemplateService {
       showBarcodeOrQr: Boolean(data.showBarcodeOrQr),
       signatoryName: data.signatoryName || null,
       signatoryTitle: data.signatoryTitle || null,
-      signatureImageUrl: data.signatureImageUrl !== undefined ? data.signatureImageUrl : null,
+      signatureImageUrl,
       declarationText: data.declarationText || "This is a computer-generated payslip and does not require a physical seal or signature.",
       footerNotes: data.footerNotes || null,
       customHtml: data.customHtml || null,
@@ -234,3 +255,4 @@ class PayslipTemplateService {
 }
 
 module.exports = new PayslipTemplateService();
+module.exports.resolveStoredAssetUrl = resolveStoredAssetUrl;

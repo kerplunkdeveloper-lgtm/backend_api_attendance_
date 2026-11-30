@@ -14,6 +14,8 @@ const required = {
   RESET_PASSWORD_SECRET: "reset-secret",
   DIRECT_URL: "postgresql://user:pass@localhost:5432/workpulse",
   REDIS_URL: "redis://localhost:6379",
+  STORAGE_PROVIDER: "s3",
+  S3_BUCKET_NAME: "workpulse-test-assets",
   CLOUDINARY_CLOUD_NAME: "cloud",
   CLOUDINARY_API_KEY: "key",
   CLOUDINARY_API_SECRET: "secret",

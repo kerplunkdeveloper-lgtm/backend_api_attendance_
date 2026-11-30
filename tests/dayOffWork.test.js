@@ -157,4 +157,14 @@ describe("working on a day off", () => {
   it("only APPROVED or REJECTED are decisions", async () => {
     await assert.rejects(() => service.reviewRequest("req-1", "org-1", "u-hr", { status: "MAYBE" }, "MANAGER"), (e) => e.statusCode === 400);
   });
+
+  it("does not approve a request after its workday has ended", async () => {
+    await service.createRequest("u-emp", "org-1", { reasonType: "SHOOT" });
+    mock.timers.setTime(new Date("2026-10-26T08:00:00.000Z").getTime());
+    await assert.rejects(
+      () => service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER"),
+      (e) => e.statusCode === 409 && e.code === "DAY_OFF_APPROVAL_WINDOW_CLOSED" && /workday has ended/.test(e.message),
+    );
+    assert.equal(requests[0].status, "PENDING");
+  });
 });
