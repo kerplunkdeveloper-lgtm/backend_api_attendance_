@@ -134,9 +134,10 @@ class PayslipTemplateService {
       });
     }
 
-    if (template?.signatureImageUrl) {
+    if (template && (template.logoUrl || template.signatureImageUrl)) {
       return {
         ...template,
+        logoUrl: await resolveStoredAssetUrl(template.logoUrl, organizationId),
         signatureImageUrl: await resolveStoredAssetUrl(template.signatureImageUrl, organizationId),
       };
     }
@@ -147,8 +148,14 @@ class PayslipTemplateService {
    * Upsert custom template settings for organization
    */
   async upsertOrganizationTemplate(organizationId, data) {
-    const existing = await prisma.payslipTemplate.findUnique({ where: { organizationId }, select: { signatureImageUrl: true } });
+    const existing = await prisma.payslipTemplate.findUnique({ where: { organizationId }, select: { logoUrl: true, signatureImageUrl: true } });
+    const submittedLogo = data.logoUrl;
     const submittedSignature = data.signatureImageUrl;
+    const logoUrl = existing?.logoUrl?.startsWith("s3://") && /^https?:\/\//i.test(String(submittedLogo || ""))
+      ? existing.logoUrl
+      : submittedLogo !== undefined
+        ? submittedLogo
+        : existing?.logoUrl || null;
     // The UI receives a short-lived S3 preview URL. Never replace the durable
     // s3:// reference with that temporary URL when the template is saved.
     const signatureImageUrl = existing?.signatureImageUrl?.startsWith("s3://") && /^https?:\/\//i.test(String(submittedSignature || ""))
@@ -159,7 +166,7 @@ class PayslipTemplateService {
     const payload = {
       name: data.name || "Custom Payslip Template",
       templateKey: data.templateKey || "MODERN_CORPORATE",
-      logoUrl: data.logoUrl !== undefined ? data.logoUrl : null,
+      logoUrl,
       companyName: data.companyName,
       addressLine1: data.addressLine1,
       addressLine2: data.addressLine2,

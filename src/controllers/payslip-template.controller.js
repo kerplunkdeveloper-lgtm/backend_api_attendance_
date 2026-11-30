@@ -90,7 +90,7 @@ class PayslipTemplateController {
         updateData.logoUrl = assetUrl;
       }
 
-      const updated = await payslipTemplateService.upsertOrganizationTemplate(
+      await payslipTemplateService.upsertOrganizationTemplate(
         organizationId,
         updateData,
       );
