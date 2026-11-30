@@ -80,7 +80,7 @@ class ExpenseService {
       error.statusCode = 404;
       throw error;
     }
-    const staff = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"].includes(actor?.role);
+    const staff = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "MANAGER", "HR"].includes(actor?.role);
     if (!staff && actor?.employee?.id !== claim.employeeId) {
       const error = new Error("Receipt access denied.");
       error.statusCode = 403;

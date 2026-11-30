@@ -9,6 +9,12 @@ const prefixForRole = (role) => {
     case "COMPANY_ADMIN":
     case "SUPER_ADMIN":
       return "ADM";
+    case "FINANCE_PAYROLL_ADMIN":
+      return "FIN";
+    case "DEPARTMENT_MANAGER":
+      return "DM";
+    case "TEAM_LEADER":
+      return "TL";
     default:
       return "EMP";
   }

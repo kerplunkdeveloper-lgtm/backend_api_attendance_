@@ -258,7 +258,7 @@ const getPolicy = async (organizationId) => {
   };
 };
 
-const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const NON_ATTENDANCE_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
 const workforceUserFilter = { role: { notIn: NON_ATTENDANCE_ROLES } };
 
@@ -2359,7 +2359,7 @@ const getBranchSummary = async (organizationId) => {
 
 const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, branchId, from, to, status, page = 1, limit = 20 }) => {
   const where = { organizationId, employee: { user: workforceUserFilter } };
-  const teamRoles = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+  const teamRoles = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
   const canSeeTeam = teamRoles.includes(role);
   const canSeeLocation = ADMIN_ROLES.includes(role) || role === "HR";
 

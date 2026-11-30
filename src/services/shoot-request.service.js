@@ -2,7 +2,7 @@ const prisma = require("../config/database");
 const notificationDelivery = require("./notification-delivery.service");
 const { visibleToReviewer } = require("../utils/approvalChain");
 const notificationService = require("./notification.service");
-const SHOOT_REVIEWER_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const SHOOT_REVIEWER_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const assertShootReviewer = (role) => { if (!SHOOT_REVIEWER_ROLES.includes(role)) throw fail("Only HR, managers or admins can review shoot requests.", 403); };
 const { parsePagination } = require("../utils/pagination");
 const { DEFAULT_TIMEZONE, getLocalDateOnly } = require("../utils/datetime");
@@ -124,7 +124,7 @@ class ShootRequestService {
     if (request.employee?.userId !== userId) throw fail("Only the requester can request cancellation.", 403);
     if (request.cancellationRequested) throw fail("Cancellation is already waiting for admin approval.", 409);
     const updated = await prisma.shootRequest.update({ where: { id }, data: { cancellationRequested: true, cancellationRequestedBy: userId, cancellationRequestedAt: new Date(), cancellationReviewNote: null } });
-    const reviewers = await prisma.user.findMany({ where: { organizationId, isActive: true, role: { in: ["COMPANY_ADMIN", "MANAGER", "HR"] } }, select: { id: true } });
+    const reviewers = await prisma.user.findMany({ where: { organizationId, isActive: true, role: { in: ["COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"] } }, select: { id: true } });
     await notify(organizationId, reviewers.map((u) => u.id), "Shoot cancellation request", `An employee requested cancellation for ${dateLabel(request.date)} (${request.shootName}). Please review it.`);
     return updated;
   }

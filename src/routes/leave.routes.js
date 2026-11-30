@@ -35,20 +35,20 @@ router.post(
 router.get("/balances", leaveController.getLeaveBalances);
 router.get(
   "/balances/team",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getTeamLeaveBalances,
 );
 // Compatibility alias for older browser bundles that used the noun-first path.
 // Keep the canonical route above for new clients.
 router.get(
   "/team-balances",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getTeamLeaveBalances,
 );
 router.get("/conflicts", leaveController.getDepartmentConflicts);
 router.get(
   "/employees/:employeeId/balances",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getEmployeeLeaveBalances,
 );
 router.get("/eligibility", leaveController.getEligibility);
@@ -83,22 +83,22 @@ router.post("/requests/:id/cancel", leaveController.cancelLeaveRequest);
 // Leave Approvals (Manager / Admin)
 router.get(
   "/requests",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getAllLeaveRequests,
 );
 router.get(
   "/",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getAllLeaveRequests,
 );
 router.get(
   "/date-changes",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getDateChanges,
 );
 router.put(
   "/requests/:id/review",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   validate(schemas.reviewRequest),
   leaveController.reviewLeaveRequest,
 );

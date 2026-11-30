@@ -1,7 +1,7 @@
 const prisma = require("../config/database");
 const policyService = require("./policy.service");
 
-const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
+const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const fail = (message, statusCode = 400) => { const error = new Error(message); error.statusCode = statusCode; return error; };
 const clean = (value, max = 500) => String(value || "").trim().slice(0, max);
 const number = (value, fallback = 0) => { const result = Number(value); return Number.isFinite(result) ? result : fallback; };
