@@ -148,7 +148,7 @@ class PayslipTemplateService {
    * Upsert custom template settings for organization
    */
   async upsertOrganizationTemplate(organizationId, data) {
-    const existing = await prisma.payslipTemplate.findUnique({ where: { organizationId }, select: { logoUrl: true, signatureImageUrl: true } });
+    const existing = await prisma.payslipTemplate.findUnique({ where: { organizationId } });
     const submittedLogo = data.logoUrl;
     const submittedSignature = data.signatureImageUrl;
     const logoUrl = existing?.logoUrl?.startsWith("s3://") && /^https?:\/\//i.test(String(submittedLogo || ""))
@@ -164,34 +164,34 @@ class PayslipTemplateService {
         ? submittedSignature
         : existing?.signatureImageUrl || null;
     const payload = {
-      name: data.name || "Custom Payslip Template",
-      templateKey: data.templateKey || "MODERN_CORPORATE",
+      name: data.name !== undefined ? data.name : (existing?.name || "Custom Payslip Template"),
+      templateKey: data.templateKey !== undefined ? data.templateKey : (existing?.templateKey || "MODERN_CORPORATE"),
       logoUrl,
-      companyName: data.companyName,
-      addressLine1: data.addressLine1,
-      addressLine2: data.addressLine2,
-      taxIdentifierLabel: data.taxIdentifierLabel || "CIN / GSTIN",
-      taxIdentifierValue: data.taxIdentifierValue,
-      contactEmail: data.contactEmail,
-      contactPhone: data.contactPhone,
-      primaryColor: data.primaryColor || "#4f46e5",
-      accentColor: data.accentColor || "#0f172a",
-      fontFamily: data.fontFamily || "Inter",
-      headerLayout: data.headerLayout || "SPLIT",
-      showBankDetails: Boolean(data.showBankDetails),
-      showPanUan: Boolean(data.showPanUan),
-      showLeaveBalances: Boolean(data.showLeaveBalances),
-      showAttendanceSummary: Boolean(data.showAttendanceSummary),
-      showOvertimeDetails: Boolean(data.showOvertimeDetails),
-      showNetSalaryInWords: Boolean(data.showNetSalaryInWords),
-      showBarcodeOrQr: Boolean(data.showBarcodeOrQr),
-      signatoryName: data.signatoryName || null,
-      signatoryTitle: data.signatoryTitle || null,
+      companyName: data.companyName !== undefined ? data.companyName : existing?.companyName,
+      addressLine1: data.addressLine1 !== undefined ? data.addressLine1 : existing?.addressLine1,
+      addressLine2: data.addressLine2 !== undefined ? data.addressLine2 : existing?.addressLine2,
+      taxIdentifierLabel: data.taxIdentifierLabel !== undefined ? data.taxIdentifierLabel : (existing?.taxIdentifierLabel || "CIN / GSTIN"),
+      taxIdentifierValue: data.taxIdentifierValue !== undefined ? data.taxIdentifierValue : existing?.taxIdentifierValue,
+      contactEmail: data.contactEmail !== undefined ? data.contactEmail : existing?.contactEmail,
+      contactPhone: data.contactPhone !== undefined ? data.contactPhone : existing?.contactPhone,
+      primaryColor: data.primaryColor !== undefined ? data.primaryColor : (existing?.primaryColor || "#4f46e5"),
+      accentColor: data.accentColor !== undefined ? data.accentColor : (existing?.accentColor || "#0f172a"),
+      fontFamily: data.fontFamily !== undefined ? data.fontFamily : (existing?.fontFamily || "Inter"),
+      headerLayout: data.headerLayout !== undefined ? data.headerLayout : (existing?.headerLayout || "SPLIT"),
+      showBankDetails: data.showBankDetails !== undefined ? Boolean(data.showBankDetails) : Boolean(existing?.showBankDetails),
+      showPanUan: data.showPanUan !== undefined ? Boolean(data.showPanUan) : Boolean(existing?.showPanUan),
+      showLeaveBalances: data.showLeaveBalances !== undefined ? Boolean(data.showLeaveBalances) : Boolean(existing?.showLeaveBalances),
+      showAttendanceSummary: data.showAttendanceSummary !== undefined ? Boolean(data.showAttendanceSummary) : Boolean(existing?.showAttendanceSummary),
+      showOvertimeDetails: data.showOvertimeDetails !== undefined ? Boolean(data.showOvertimeDetails) : Boolean(existing?.showOvertimeDetails),
+      showNetSalaryInWords: data.showNetSalaryInWords !== undefined ? Boolean(data.showNetSalaryInWords) : Boolean(existing?.showNetSalaryInWords),
+      showBarcodeOrQr: data.showBarcodeOrQr !== undefined ? Boolean(data.showBarcodeOrQr) : Boolean(existing?.showBarcodeOrQr),
+      signatoryName: data.signatoryName !== undefined ? data.signatoryName : existing?.signatoryName,
+      signatoryTitle: data.signatoryTitle !== undefined ? data.signatoryTitle : existing?.signatoryTitle,
       signatureImageUrl,
-      declarationText: data.declarationText || "This is a computer-generated payslip and does not require a physical seal or signature.",
-      footerNotes: data.footerNotes || null,
-      customHtml: data.customHtml || null,
-      customCss: data.customCss || null,
+      declarationText: data.declarationText !== undefined ? data.declarationText : (existing?.declarationText || "This is a computer-generated payslip and does not require a physical seal or signature."),
+      footerNotes: data.footerNotes !== undefined ? data.footerNotes : existing?.footerNotes,
+      customHtml: data.customHtml !== undefined ? data.customHtml : existing?.customHtml,
+      customCss: data.customCss !== undefined ? data.customCss : existing?.customCss,
     };
 
     return await prisma.payslipTemplate.upsert({
