@@ -40,7 +40,10 @@ class EmailService {
     // Use a verified HTTPS image URL. Data-URI images are blocked by many
     // inboxes, including transactional email clients, so they do not render
     // reliably in OTP, offer, welcome, or billing messages.
-    const safeLogoUrl = getEmailLogo(companyLogoUrl);
+    // Use the current Clocked lockup whenever a workspace has not uploaded its
+    // own logo. The URL must be public HTTPS so email clients can load it.
+    const defaultClockedLogoUrl = `${frontendUrl.replace(/\/+$/, "")}/clocked-peoplemanagement-logo.png`;
+    const safeLogoUrl = getEmailLogo(companyLogoUrl) || getEmailLogo(defaultClockedLogoUrl);
     const escapedLogoUrl = safeLogoUrl ? escapeHtml(safeLogoUrl) : null;
     const brandMark = safeLogoUrl
       ? `<img src="${escapedLogoUrl}" alt="${displayCompanyName} logo" width="240" height="90" style="width: 100%; max-width: 240px; height: auto; max-height: 90px; object-fit: contain; margin: 0 auto 10px; display: block; background: #ffffff; border-radius: 10px; padding: 8px; border: 0;">`

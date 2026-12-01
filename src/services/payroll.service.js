@@ -81,7 +81,7 @@ const productiveMinutesForShift = (shift) => {
 };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, attendanceByKey, approvedOvertimeByKey, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -120,6 +120,15 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, atten
       lopDays = 1;
     }
 
+    // Attendance status can be stale when a punch is corrected after the
+    // original checkout. Reconcile SHORT_HOURS against the stored worked
+    // minutes so a completed 8-hour day is never shown as short-hours.
+    const recordedWorkingMinutes = Number(attendance?.workingMinutes || 0);
+    if (category === "SHORT_HOURS" && recordedWorkingMinutes >= requiredProductiveMinutes) {
+      category = Number(attendance?.lateMinutes || 0) > 0 ? "LATE" : "PRESENT";
+      note = category === "LATE" ? `${Number(attendance?.lateMinutes || 0)} late minutes` : "Present";
+    }
+
     const isLate = category === "LATE";
     let lateDeductionDays = 0;
     let lateDeduction = 0;
@@ -138,9 +147,15 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, atten
 
     const lopDeduction = dailyRate * lopDays;
     const approvedSessionMinutes = Number(approvedOvertimeByKey?.get(dateKey) || 0);
-    const overtimeMinutes = Number(attendance?.overtimeMinutes || 0) + approvedSessionMinutes;
+    // When overtime approval is required, raw extra attendance time is not
+    // payable by itself. Only approved OT sessions may increase earnings.
+    const overtimeMinutes = (attendanceOvertimeAllowed ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
-    const isWorkedDay = ["PRESENT", "LATE", "WORK_FROM_HOME", "SHORT_HOURS"].includes(attendance?.status);
+    // A half-day leave already settles the attendance impact through lopDays
+    // (0.5 for unpaid leave). Do not charge the same missing hours again as a
+    // short-hours deduction when the employee has a partial attendance row.
+    const hasHalfDayLeave = halfDayLeaveByKey.has(dateKey);
+    const isWorkedDay = !hasHalfDayLeave && ["PRESENT", "LATE", "WORK_FROM_HOME", "SHORT_HOURS"].includes(attendance?.status);
     const workingMinutes = Number(attendance?.workingMinutes || 0);
     // Approved permission is an authorised absence during the shift, so it
     // reduces the productive minutes expected for that day. This prevents an
@@ -591,6 +606,7 @@ class PayrollService {
       holidayKeys,
       attendanceByKey,
       approvedOvertimeByKey,
+      attendanceOvertimeAllowed: !policy.requireOtApproval,
       permissionMinutesByKey,
       unpaidLeaveKeys,
       halfDayLeaveByKey,
@@ -1521,6 +1537,7 @@ class PayrollService {
     const template = storedTemplate
       ? {
           ...storedTemplate,
+          logoUrl: await resolveStoredAssetUrl(storedTemplate.logoUrl, organizationId),
           signatureImageUrl: await resolveStoredAssetUrl(storedTemplate.signatureImageUrl, organizationId),
         }
       : null;
@@ -1622,7 +1639,7 @@ class PayrollService {
       organization: {
         name: companyDisplayName,
         address: companyDisplayAddress,
-        logoUrl: template?.logoUrl || payslip.organization.logoUrl,
+        logoUrl: template?.logoUrl || await resolveStoredAssetUrl(payslip.organization.logoUrl, organizationId),
         taxIdentifierLabel: template?.taxIdentifierLabel || "CIN / GSTIN",
         taxIdentifierValue: template?.taxIdentifierValue || null,
         contactEmail: template?.contactEmail || payslip.organization.email,
