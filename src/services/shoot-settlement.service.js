@@ -75,9 +75,7 @@ class ShootSettlementService {
     const recoveryLeaveEligible = Boolean(policy.shootRecoveryEnabled && returnedNextDay && totalDutyMinutes >= Number(policy.shootRecoveryThresholdMinutes || 720));
     const companyMinutes = companyWorkingMinutes(employee.shift);
     const shootOvertimeMinutes = returnedNextDay ? Math.max(0, shootMinutes - companyMinutes) : 0;
-    // Travel is submitted as evidence only. A reviewer must enter the payable
-    // travel OT minutes after checking the claim; never auto-convert travel time
-    // into overtime at submission time.
+    // Travel is recorded as evidence only. It is never converted into overtime.
     const travelOvertimeMinutes = 0;
     const data = {
       organizationId, employeeId: employee.id, shootRequestId: shootRequest.id, attendanceId: returnedAttendance.id || null, shootDate, shootStart, shootEnd,
@@ -87,9 +85,7 @@ class ShootSettlementService {
       totalDutyMinutes, recoveryLeaveEligible, recoveryLeaveRequested: Boolean(body.recoveryLeaveRequested && recoveryLeaveEligible),
       recoveryLeaveStatus: null, recoveryLeaveDate: body.recoveryLeaveDate ? dateOnly(body.recoveryLeaveDate) : null,
       allowances: normalizeItems(body.allowances, "Allowance"), expenses: normalizeItems(body.expenses, "Expense"), employeeNote: clean(body.employeeNote, 1000) || null,
-      // Travel time remains travel evidence. It is not converted into a
-      // separately priced OT request; the settlement keeps one approve/reject
-      // workflow.
+      // Travel time remains record-only evidence.
       overtimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
       overtimeReviewNote: null, overtimeReviewedBy: null, overtimeReviewedAt: null,
       shootOvertimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
@@ -130,7 +126,6 @@ class ShootSettlementService {
       return rows.map((row) => ({
         ...row,
         employee: row.employee ? { id: row.employee.id, firstName: row.employee.firstName, lastName: row.employee.lastName, employeeCode: row.employee.employeeCode } : null,
-        suggestedTravelOtAmount: travelOtAmountFor(row.employee?.salaryStructure, policy, row.approvedTravelOtMinutes || row.travelMinutes),
       }));
     } catch (error) {
       if (error?.code === "P2021" || error?.code === "P2022") return [];
@@ -149,21 +144,17 @@ class ShootSettlementService {
     const submittedAllowanceAmount = Math.round(sumItems(row.allowances) * 100) / 100;
     const submittedExpenseAmount = Math.round(sumItems(row.expenses) * 100) / 100;
     const approvedShootMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootMinutes, row.shootMinutes))), Math.max(0, row.shootMinutes));
-    const approvedTravelOtMinutes = Math.min(Math.max(0, Math.round(number(row.approvedTravelOtMinutes))), Math.max(0, row.travelMinutes || 0));
+    const approvedTravelOtMinutes = 0;
     const approvedAllowanceAmount = Math.min(Math.max(0, Math.round(number(body.approvedAllowanceAmount, submittedAllowanceAmount) * 100) / 100), submittedAllowanceAmount);
     const approvedExpenseAmount = Math.min(Math.max(0, Math.round(number(body.approvedExpenseAmount, submittedExpenseAmount) * 100) / 100), submittedExpenseAmount);
     const salary = row.employee.salaryStructure;
     const salaryBase = policy.shootOtSalaryBasis === "MONTHLY_CTC" ? number(salary?.monthlyCtc) : number(salary?.baseSalary);
     const hourlyRate = salaryBase > 0 ? salaryBase / Number(policy.workingDaysPerMonth || 26) / 8 : 0;
-    const approvedTravelMinutes = row.travelOvertimeStatus === "APPROVED" ? approvedTravelOtMinutes : 0;
     const approvedShootOtMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootOtMinutes, row.shootOvertimeMinutes))), Math.max(0, row.shootOvertimeMinutes));
     const shootOtPay = hourlyRate * (row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0) / 60 * number(policy.shootOtMultiplier, 1.5);
-    const travelOtPay = row.approvedTravelOtAmount !== null && row.approvedTravelOtAmount !== undefined
-      ? number(row.approvedTravelOtAmount)
-      : hourlyRate * approvedTravelMinutes / 60 * number(policy.shootTravelOtMultiplier, 0.5);
-    const finalOtPay = Math.round((shootOtPay + travelOtPay) * 100) / 100;
+    const finalOtPay = Math.round(shootOtPay * 100) / 100;
     return prisma.$transaction(async (tx) => {
-      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: approvedTravelMinutes, approvedTravelOtAmount: row.approvedTravelOtAmount, approvedAllowanceAmount, approvedExpenseAmount, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), payrollStatus: row.travelOvertimeStatus === "PENDING" || row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
+      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
       if (row.recoveryLeaveRequested && row.recoveryLeaveEligible && row.recoveryLeaveDate) {
         const leaveType = await tx.leaveType.upsert({ where: { organizationId_code: { organizationId, code: "RECOVERY" } }, update: { name: "Recovery Leave", isPaid: true, isActive: true }, create: { organizationId, name: "Recovery Leave", code: "RECOVERY", daysAllowed: 365, isPaid: true, isActive: true } });
         const existingLeave = await tx.leaveRequest.findFirst({ where: { organizationId, employeeId: row.employeeId, leaveTypeId: leaveType.id, startDate: row.recoveryLeaveDate, endDate: row.recoveryLeaveDate, reason: { contains: row.id } }, select: { id: true } });
@@ -175,41 +166,24 @@ class ShootSettlementService {
 
   async reviewOvertime(id, organizationId, reviewerUserId, role, body = {}) {
     if (!REVIEWERS.includes(role)) throw fail("Only HR or an approved reviewer can review overtime.", 403);
-    if (!["SHOOT", "TRAVEL"].includes(body.kind)) throw fail("Choose shoot or travel overtime.");
+    if (body.kind === "TRAVEL") throw fail("Travel time is record-only and is not overtime.", 422);
+    if (body.kind !== "SHOOT") throw fail("Choose shoot overtime.");
     if (!["APPROVED", "REJECTED"].includes(body.status)) throw fail("Choose approve or reject for overtime.");
     const row = await prisma.shootSettlement.findFirst({ where: { id, organizationId } });
     if (!row) throw fail("Shoot settlement not found.", 404);
     if (row.status === "REJECTED") throw fail("The settlement is rejected.", 409);
-    if (row.payrollStatus === "PROCESSED") throw fail("This travel OT has already been processed in payroll and cannot be corrected.", 409);
-    const statusField = body.kind === "TRAVEL" ? "travelOvertimeStatus" : "shootOvertimeStatus";
-    const currentStatus = row[statusField];
-    // Travel OT can be corrected after approval. This is intentional: the
-    // reviewer may discover that the originally entered payable amount was wrong.
-    if (body.kind === "SHOOT" && currentStatus !== "PENDING") throw fail(`This ${body.kind.toLowerCase()} overtime is already ${currentStatus.toLowerCase()}.`, 409);
+    if (row.payrollStatus === "PROCESSED") throw fail("This shoot OT has already been processed in payroll and cannot be corrected.", 409);
+    if (row.shootOvertimeStatus !== "PENDING") throw fail(`This shoot overtime is already ${row.shootOvertimeStatus.toLowerCase()}.`, 409);
     const reviewNote = clean(body.reviewNote, 1000);
     if (body.status === "REJECTED" && !reviewNote) throw fail("Enter a reason when rejecting overtime.");
     const policy = await policyService.getPolicy(organizationId);
     const salary = await prisma.employee.findFirst({ where: { id: row.employeeId, organizationId }, select: { salaryStructure: true } });
-    const approvedShootOtMinutes = body.kind === "SHOOT" && body.status === "APPROVED" ? Math.min(Math.max(0, Math.round(number(body.approvedShootOtMinutes, row.shootOvertimeMinutes))), Math.max(0, row.shootOvertimeMinutes)) : Number(row.approvedShootOtMinutes || 0);
-    const approvedTravelOtMinutes = body.kind === "TRAVEL" && body.status === "APPROVED"
-      ? Math.min(Math.max(0, Math.round(number(body.approvedTravelOtMinutes))), Math.max(0, Number(row.travelMinutes || 0)))
-      : body.kind === "TRAVEL" ? 0 : Number(row.approvedTravelOtMinutes || 0);
-    const rawTravelOtAmount = body.approvedTravelOtAmount;
-    const suggestedTravelOtAmount = travelOtAmountFor(salary?.salaryStructure, policy, body.approvedTravelOtMinutes || row.travelMinutes);
-    const approvedTravelOtAmount = body.kind === "TRAVEL" && body.status === "APPROVED"
-      ? Math.round(Math.max(0, Number(rawTravelOtAmount ?? suggestedTravelOtAmount)) * 100) / 100
-      : body.kind === "TRAVEL" ? 0 : Number(row.approvedTravelOtAmount || 0);
-    if (body.kind === "TRAVEL" && body.status === "APPROVED" && rawTravelOtAmount !== undefined && (!Number.isFinite(Number(rawTravelOtAmount)) || Number(rawTravelOtAmount) < 0)) throw fail("Enter a valid travel OT amount.");
+    const approvedShootOtMinutes = body.status === "APPROVED" ? Math.min(Math.max(0, Math.round(number(body.approvedShootOtMinutes, row.shootOvertimeMinutes))), Math.max(0, row.shootOvertimeMinutes)) : 0;
     const salaryBase = policy.shootOtSalaryBasis === "MONTHLY_CTC" ? number(salary?.salaryStructure?.monthlyCtc) : number(salary?.salaryStructure?.baseSalary);
     const hourlyRate = salaryBase > 0 ? salaryBase / Number(policy.workingDaysPerMonth || 26) / 8 : 0;
-    const travelOtPay = body.kind === "TRAVEL" && body.status === "APPROVED"
-      ? approvedTravelOtAmount
-      : Number(row.approvedTravelOtAmount || 0) || hourlyRate * (approvedTravelOtMinutes / 60) * number(policy.shootTravelOtMultiplier, 0.5);
-    const overtimePay = Math.round((hourlyRate * (approvedShootOtMinutes / 60) * number(policy.shootOtMultiplier, 1.5) + travelOtPay) * 100) / 100;
-    const nextShootStatus = body.kind === "SHOOT" ? body.status : row.shootOvertimeStatus;
-    const nextTravelStatus = body.kind === "TRAVEL" ? body.status : row.travelOvertimeStatus;
-    const nextOverallStatus = nextShootStatus !== "PENDING" && nextTravelStatus !== "PENDING" ? "APPROVED" : "PENDING";
-    return prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes, approvedTravelOtAmount, overtimePay, ...(body.kind === "SHOOT" ? { shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date() } : { travelOvertimeStatus: body.status, travelOvertimeReviewNote: reviewNote || null, travelOvertimeReviewedBy: reviewerUserId, travelOvertimeReviewedAt: new Date() }), payrollStatus: row.status === "APPROVED" && nextOverallStatus !== "PENDING" ? "READY" : row.status === "APPROVED" ? "NOT_READY" : row.payrollStatus } });
+    const overtimePay = body.status === "APPROVED" ? Math.round((hourlyRate * (approvedShootOtMinutes / 60) * number(policy.shootOtMultiplier, 1.5)) * 100) / 100 : 0;
+    const nextOverallStatus = body.status;
+    return prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, overtimePay, shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.status === "APPROVED" ? "READY" : row.payrollStatus } });
   }
 }
 

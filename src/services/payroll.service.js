@@ -661,12 +661,9 @@ class PayrollService {
       // Keep existing payroll usable until the migration is applied.
       if (error?.code !== "P2021" && error?.code !== "P2022") throw error;
     }
-    const exactTravelOtMinutes = approvedShootSettlements.reduce((sum, row) => sum + (Number(row.approvedTravelOtAmount || 0) > 0 ? Number(row.approvedTravelOtMinutes || 0) : 0), 0);
-    const exactTravelOtAmount = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedTravelOtAmount || 0), 0);
-    totalOvertimeMinutes += approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0) + Number(row.approvedTravelOtMinutes || 0), 0);
-    // Travel OT with an HR-entered amount is paid as an exact reimbursement;
-    // remove its minutes from formula-based OT so the employee is not paid twice.
-    totalOvertimeMinutes = Math.max(0, totalOvertimeMinutes - exactTravelOtMinutes);
+    // Travel minutes are recorded on the settlement only. They never contribute
+    // to overtime minutes or payroll amounts.
+    totalOvertimeMinutes += approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0);
 
     // A reviewed monthly allocation is the source of truth for how approved OT
     // is settled. Permission, leave and comp-off portions are already credited
@@ -676,7 +673,7 @@ class PayrollService {
       select: { id: true, status: true, approvedMinutes: true, permissionMinutes: true, leaveMinutes: true, compOffMinutes: true, cashMinutes: true, settledPermissionMinutes: true, settledLeaveMinutes: true, settledCompOffMinutes: true, settledCashMinutes: true },
     });
     if (overtimeAllocation && (overtimeAllocation.status === "APPROVED" || overtimeAllocation.settledCashMinutes != null)) {
-      totalOvertimeMinutes = Math.max(0, Number(overtimeAllocation.settledCashMinutes ?? overtimeAllocation.cashMinutes ?? 0) - exactTravelOtMinutes);
+      totalOvertimeMinutes = Math.max(0, Number(overtimeAllocation.settledCashMinutes ?? overtimeAllocation.cashMinutes ?? 0));
     }
 
     const overtimeHours = Math.round((totalOvertimeMinutes / 60) * 10) / 10;
@@ -730,7 +727,7 @@ class PayrollService {
       },
     });
 
-    const shootReimbursements = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedAllowanceAmount || 0) + Number(row.approvedExpenseAmount || 0), 0) + exactTravelOtAmount;
+    const shootReimbursements = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedAllowanceAmount || 0) + Number(row.approvedExpenseAmount || 0), 0);
     const reimbursements = money.sum(...approvedExpenses.map((exp) => exp.amount), shootReimbursements);
 
     const loanService = require("./loan.service");
