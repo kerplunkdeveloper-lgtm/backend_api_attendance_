@@ -761,6 +761,7 @@ model AIConversation {
   organizationId String
   userId         String
   title          String?
+  context        Json?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?

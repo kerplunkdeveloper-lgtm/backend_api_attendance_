@@ -87,11 +87,14 @@ class ShootSettlementService {
       totalDutyMinutes, recoveryLeaveEligible, recoveryLeaveRequested: Boolean(body.recoveryLeaveRequested && recoveryLeaveEligible),
       recoveryLeaveStatus: null, recoveryLeaveDate: body.recoveryLeaveDate ? dateOnly(body.recoveryLeaveDate) : null,
       allowances: normalizeItems(body.allowances, "Allowance"), expenses: normalizeItems(body.expenses, "Expense"), employeeNote: clean(body.employeeNote, 1000) || null,
-      overtimeStatus: shootOvertimeMinutes > 0 || travelMinutes > 0 ? "PENDING" : "APPROVED",
+      // Travel time remains travel evidence. It is not converted into a
+      // separately priced OT request; the settlement keeps one approve/reject
+      // workflow.
+      overtimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
       overtimeReviewNote: null, overtimeReviewedBy: null, overtimeReviewedAt: null,
       shootOvertimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
       shootOvertimeReviewNote: null, shootOvertimeReviewedBy: null, shootOvertimeReviewedAt: null,
-      travelOvertimeStatus: travelMinutes > 0 ? "PENDING" : "APPROVED",
+      travelOvertimeStatus: "APPROVED",
       travelOvertimeReviewNote: null, travelOvertimeReviewedBy: null, travelOvertimeReviewedAt: null,
       status: "PENDING", payrollStatus: "NOT_READY", reviewedBy: null, reviewedAt: null, hrNote: null,
     };

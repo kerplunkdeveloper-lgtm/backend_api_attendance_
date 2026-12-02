@@ -426,6 +426,39 @@ const assertHalfDayPunchWindow = ({ approvedLeave, shift, at, timezone, action, 
   throw error;
 };
 
+const isPastHalfDayBoundary = (shift, at, timezone) => {
+  const start = parseTimeToMinutes(shift?.startTime);
+  const end = parseTimeToMinutes(shift?.endTime);
+  if (start === null || end === null || start === end) return false;
+  const endOnTimeline = end <= start ? end + 1440 : end;
+  const midpoint = (start + (endOnTimeline - start) / 2) % 1440;
+  const current = getLocalMinutesOfDay(at, timezone);
+  return start <= end ? current >= midpoint : current >= start || current < midpoint;
+};
+
+// Two approved half-day requests on the same date cover the whole day. A
+// single half-day remains punchable during its complementary half-shift.
+const resolveApprovedLeave = (approvedLeaves = []) => {
+  const fullDay = approvedLeaves.find((leave) => !leave.halfDayPeriod);
+  if (fullDay) return fullDay;
+  const periods = new Set(approvedLeaves.map((leave) => leave.halfDayPeriod).filter(Boolean));
+  if (periods.has("MORNING") && periods.has("AFTERNOON")) {
+    return { ...approvedLeaves[0], halfDayPeriod: null };
+  }
+  return approvedLeaves[0] || null;
+};
+
+// Keep attendance compatible with lightweight integrations that expose only
+// findFirst while production Prisma uses findMany for complementary halves.
+const findApprovedLeaveRows = async (config) => {
+  if (typeof prisma.leaveRequest.findMany === "function") {
+    return prisma.leaveRequest.findMany(config);
+  }
+  const { where, ...options } = config;
+  const row = await prisma.leaveRequest.findFirst({ where, ...options });
+  return row ? [row] : [];
+};
+
 /**
  * A punch is only saved with a captured GPS position, so the record always says where the person was.
  * Not required for an admin recording a punch for someone else, or for biometric / device punches, which have
@@ -522,7 +555,7 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
   const flexiblePunching = isFlexiblePunching(employee, shift);
   const isOffDay = shift ? !isWorkingDay(shift, checkInTime, timezone) : false;
 
-  const [holidayRow, approvedLeave, companyLeave, approvedPermission] = await Promise.all([
+  const [holidayRow, approvedLeaveRows, companyLeave, approvedPermission] = await Promise.all([
     prisma.holiday.findFirst({
       where: {
         organizationId,
@@ -531,7 +564,7 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
     }),
-    prisma.leaveRequest.findFirst({
+    findApprovedLeaveRows({
       where: {
         employeeId: employee.id,
         status: "APPROVED",
@@ -551,6 +584,7 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
     }),
     getApprovedPermissionForDate(organizationId, employee.id, today),
   ]);
+  const approvedLeave = resolveApprovedLeave(approvedLeaveRows);
   // Company leave (for example Diwali) is a day off for everyone it covers, like a holiday.
   const holiday = holidayRow || (companyLeave ? { name: companyLeave.title } : null);
 
@@ -872,7 +906,7 @@ const wfhCheckIn = async ({ userId, employeeId, organizationId, timestamp, wfhNo
   const flexiblePunching = isFlexiblePunching(employee, shift);
   const isOffDay = shift ? !isWorkingDay(shift, checkInTime, timezone) : false;
 
-  const [holidayRow, approvedLeave, companyLeave, approvedPermission] = await Promise.all([
+  const [holidayRow, approvedLeaveRows, companyLeave, approvedPermission] = await Promise.all([
     prisma.holiday.findFirst({
       where: {
         organizationId,
@@ -881,7 +915,7 @@ const wfhCheckIn = async ({ userId, employeeId, organizationId, timestamp, wfhNo
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
     }),
-    prisma.leaveRequest.findFirst({
+    findApprovedLeaveRows({
       where: {
         employeeId: employee.id,
         status: "APPROVED",
@@ -901,6 +935,7 @@ const wfhCheckIn = async ({ userId, employeeId, organizationId, timestamp, wfhNo
     }),
     getApprovedPermissionForDate(organizationId, employee.id, today),
   ]);
+  const approvedLeave = resolveApprovedLeave(approvedLeaveRows);
   // Company leave (for example Diwali) is a day off for everyone it covers, like a holiday.
   const holiday = holidayRow || (companyLeave ? { name: companyLeave.title } : null);
 
@@ -1099,7 +1134,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
   const flexiblePunching = isFlexiblePunching(employee, shift);
   const isOffDay = shift ? !isWorkingDay(shift, attendanceDate, timezone) : false;
 
-  const [holidayRow, approvedLeave, companyLeave, approvedPermission] = await Promise.all([
+  const [holidayRow, approvedLeaveRows, companyLeave, approvedPermission] = await Promise.all([
     prisma.holiday.findFirst({
       where: {
         organizationId,
@@ -1108,7 +1143,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
     }),
-    prisma.leaveRequest.findFirst({
+    findApprovedLeaveRows({
       where: {
         employeeId: employee.id,
         status: "APPROVED",
@@ -1127,6 +1162,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
     }),
     getApprovedPermissionForDate(organizationId, employee.id, attendanceDate),
   ]);
+  const approvedLeave = resolveApprovedLeave(approvedLeaveRows);
   const holiday = holidayRow || (companyLeave ? { name: companyLeave.title } : null);
 
   const isFullDayLeave = Boolean(approvedLeave && !approvedLeave.halfDayPeriod);
@@ -1860,7 +1896,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
   const now = new Date();
   const timezone = await getOrgTimezone(organizationId);
   const todayDate = await getOrgDateOnly(organizationId, now);
-  const [attendance, policy, dayOffBase, workRequest, approvedShoot, approvedLeaveToday] = await Promise.all([
+  const [attendance, policy, dayOffBase, workRequest, approvedShoot, approvedLeaveRows] = await Promise.all([
     findOpenAttendance(employee.id, organizationId, new Date(), {
       shift: true,
       branch: true,
@@ -1881,7 +1917,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
       where: { organizationId, date: todayDate, status: "APPROVED", participants: { some: { employeeId: employee.id } } },
       select: { id: true, shootName: true, location: true, startTime: true, endTime: true },
     }),
-    prisma.leaveRequest.findFirst({
+    findApprovedLeaveRows({
       where: { employeeId: employee.id, status: "APPROVED", startDate: { lte: todayDate }, endDate: { gte: todayDate } },
       select: {
         halfDayPeriod: true,
@@ -1889,6 +1925,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
       },
     }),
   ]);
+  const approvedLeaveToday = resolveApprovedLeave(approvedLeaveRows);
   // Someone already punched in (an approved day of work, or an admin marked them) is never locked out of punching out.
   const personalLeaveDay = approvedLeaveToday
     ? {
@@ -1916,6 +1953,11 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
 
   const hasCheckedIn = Boolean(attendance?.checkIn);
   const hasCheckedOut = Boolean(attendance?.checkOut);
+  const halfDayLeaveActive = Boolean(
+    approvedLeaveToday?.halfDayPeriod === "AFTERNOON" &&
+    activeShift &&
+    isPastHalfDayBoundary(activeShift, now, timezone),
+  );
   const clockedIn = hasCheckedIn && !hasCheckedOut;
   const activePauseEvent = attendance?.events?.[0];
   const activePauseType = activePauseEvent?.type === "LUNCH_START"
@@ -1936,6 +1978,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
     hasCheckedOut,
     punchingClosed,
     punchingClosedReason: punchingClosed ? shiftPunchCutoffMessage(activeShift) : null,
+    halfDayLeaveActive,
     clockedIn,
     isOnBreak,
     activePauseType,

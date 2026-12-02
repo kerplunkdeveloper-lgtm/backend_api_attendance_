@@ -1,4 +1,5 @@
 const prisma = require("../config/database");
+const { getScheduledDurationMinutes } = require("../utils/shiftCalculator");
 
 const TEAM_ROLES = new Set(["MANAGER", "HR", "COMPANY_ADMIN", "SUPER_ADMIN"]);
 const SALARY_ROLES = new Set(["HR", "COMPANY_ADMIN", "SUPER_ADMIN"]);
@@ -13,6 +14,20 @@ const serialise = (value) => {
   if (Array.isArray(value)) return value.map(serialise);
   if (typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, serialise(item)]));
   return value;
+};
+const formatHoursWords = (minutes) => {
+  const total = Math.max(0, Math.round(Number(minutes) || 0));
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours > 0 && mins > 0) return `${hours} hrs ${mins} mins`;
+  if (hours > 0) return `${hours} hrs`;
+  return `${mins} mins`;
+};
+const withShiftLabels = (shift) => {
+  if (!shift) return null;
+  const durationMinutes = Number(shift.totalWorkingMinutes) > 0 ? Number(shift.totalWorkingMinutes) : getScheduledDurationMinutes(shift.startTime, shift.endTime);
+  const pauseMinutes = shift.breakIncluded === false ? 0 : Number(shift.breakMinutes || 0) + (shift.lunchIncluded === false ? 0 : Number(shift.lunchMinutes || 0));
+  return { ...shift, durationMinutes, durationLabel: formatHoursWords(durationMinutes), productiveMinutes: Math.max(0, durationMinutes - pauseMinutes), productiveLabel: formatHoursWords(Math.max(0, durationMinutes - pauseMinutes)) };
 };
 
 function assertTeamAccess(user) {
@@ -53,7 +68,7 @@ async function getEmployee(user, args = {}) {
       id: true, employeeCode: true, firstName: true, lastName: true, status: true,
       designation: true, dateOfJoining: true, employmentType: true, workEmail: true,
       department: { select: { name: true } }, branch: { select: { name: true } },
-      shift: { select: { name: true, startTime: true, endTime: true, graceMinutes: true } },
+      shift: { select: { name: true, startTime: true, endTime: true, graceMinutes: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true, totalWorkingMinutes: true } },
       reportingManager: { select: { employeeCode: true, firstName: true, lastName: true } },
     },
   });
@@ -83,7 +98,7 @@ async function getEmployeeProfile(user, args = {}) {
       branch: employee.branch?.name || null, joiningDate: employee.dateOfJoining,
       employmentType: employee.employmentType, workEmail: employee.workEmail,
       reportingManager: employee.reportingManager ? `${employee.reportingManager.firstName} ${employee.reportingManager.lastName || ""}`.trim() : null,
-      shift: employee.shift || null,
+      shift: withShiftLabels(employee.shift),
     },
     documents: { total: documentCount, verified: verifiedDocumentCount, pending: documentCount - verifiedDocumentCount },
   };

@@ -11,6 +11,15 @@ const currentEmployeeWhere = {
   status: { in: WORKING_EMPLOYEE_STATUSES },
 };
 
+const formatHoursWords = (minutes) => {
+  const total = Math.max(0, Math.round(Number(minutes) || 0));
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours > 0 && mins > 0) return `${hours} hrs ${mins} mins`;
+  if (hours > 0) return `${hours} hrs`;
+  return `${mins} mins`;
+};
+
 /** Working days for a new shift: the company's weekly off decides, Sunday off unless the policy says otherwise. */
 const companyWorkingDays = async (organizationId) => {
   const policy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { weeklyOffDays: true } });
@@ -32,10 +41,12 @@ const buildShiftMetrics = (shift) => {
   return {
     durationMinutes,
     durationHours: (durationMinutes / 60).toFixed(1),
+    durationLabel: formatHoursWords(durationMinutes),
     configuredBreakMinutes,
     configuredLunchMinutes,
     scheduledWorkMinutes,
     scheduledWorkHours: (scheduledWorkMinutes / 60).toFixed(1),
+    scheduledWorkLabel: formatHoursWords(scheduledWorkMinutes),
   };
 };
 
