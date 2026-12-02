@@ -36,7 +36,7 @@ class OvertimeAllocationService {
       where: { organizationId, employeeId, status: "APPROVED", payrollStatus: { in: ["READY", "PROCESSED"] }, shootDate: { gte: period.start, lte: period.end } },
       select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true },
     });
-    return { period, approvedMinutes: regularMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0) + Number(row.approvedTravelOtMinutes || 0), 0) };
+    return { period, approvedMinutes: regularMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0) };
   }
 
   async mine(userId, organizationId, month, year) {

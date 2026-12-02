@@ -247,7 +247,7 @@ async function generatePayslipPdf(details) {
         const rowY = curY + 21 + index * 18;
         const claims = Number(shoot.approvedAllowanceAmount || 0) + Number(shoot.approvedExpenseAmount || 0);
         doc.font("Helvetica").fontSize(7.5).fillColor(C.body);
-        text(`${shoot.shootName || "Shoot"} · ${Number(shoot.approvedShootMinutes || 0) / 60}h shoot · ${Number(shoot.approvedTravelOtMinutes || 0) / 60}h travel OT`, L + 10, rowY, { width: W - 150, ellipsis: true });
+        text(`${shoot.shootName || "Shoot"} · ${Number(shoot.approvedShootMinutes || 0) / 60}h shoot · ${Number(shoot.travelMinutes || 0) / 60}h travel recorded`, L + 10, rowY, { width: W - 150, ellipsis: true });
         text(`Claims ${formatInr(claims)}`, L, rowY, { width: W - 10, align: "right" });
       });
       curY += shootH + 12;
