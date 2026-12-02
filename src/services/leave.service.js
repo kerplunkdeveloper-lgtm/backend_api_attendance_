@@ -630,7 +630,16 @@ class LeaveService {
       include: { leaveType: { select: { name: true } } },
     });
 
-    if (overlapping) {
+    const isComplementaryHalfDay = Boolean(
+      overlapping &&
+      isHalfDay &&
+      overlapping.halfDayPeriod &&
+      overlapping.startDate.getTime() === start.getTime() &&
+      overlapping.endDate.getTime() === end.getTime() &&
+      overlapping.halfDayPeriod !== halfDayPeriod
+    );
+
+    if (overlapping && !isComplementaryHalfDay) {
       const error = new Error(
         `You already have a ${overlapping.status.toLowerCase()} ${
           overlapping.leaveType?.name || "leave"
@@ -872,6 +881,12 @@ class LeaveService {
               employeeCode: true,
               avatarUrl: true,
               avatarStorageKey: true,
+              department: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
               user: { select: { email: true } },
             },
           },
