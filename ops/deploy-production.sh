@@ -46,6 +46,7 @@ source "$ENV_FILE"
 set +a
 HEALTH_PORT="${PORT:-5000}"
 HEALTH_URL="http://127.0.0.1:${HEALTH_PORT}/api/health"
+CONTENT_API_URL="http://127.0.0.1:${HEALTH_PORT}"
 [[ -n "${DATABASE_URL:-}" ]] || { echo 'DATABASE_URL missing in production env'; exit 6; }
 MIGRATION_DATABASE_URL="${DATABASE_URL_UNPOOLED:-${DIRECT_URL:-${DATABASE_URL:-}}}"
 [[ -n "$MIGRATION_DATABASE_URL" ]] || { echo 'Direct migration database URL missing; set DATABASE_URL_UNPOOLED (preferred) or DIRECT_URL'; exit 6; }
@@ -112,6 +113,7 @@ trap rollback_on_error ERR
 restart_from "$RELEASE"
 for _ in $(seq 1 60); do
   if curl --fail --silent --show-error --connect-timeout 2 --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
+    (cd "$RELEASE" && node scripts/verify-content-api.js "$CONTENT_API_URL")
     pm2 save
     find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | tail -n +6 | cut -d' ' -f2- | while IFS= read -r old; do [[ "$old" == "$CURRENT" ]] || rm -rf -- "$old"; done
     SWITCHED=0

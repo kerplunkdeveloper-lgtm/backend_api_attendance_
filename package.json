@@ -24,6 +24,7 @@
     "test": "node --test --test-concurrency=1 --test-force-exit tests/*.test.js",
     "test:integration": "node --test --test-concurrency=1 --test-force-exit tests/integration/*.test.js",
     "verify:production": "node scripts/preflight-production.js",
+    "verify:content-api": "node scripts/verify-content-api.js",
     "storage:migrate:dry-run": "node scripts/migrate-cloudinary-to-s3.js",
     "storage:migrate": "node scripts/migrate-cloudinary-to-s3.js --execute"
   },
