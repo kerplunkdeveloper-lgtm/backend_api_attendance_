@@ -7,6 +7,15 @@ const MAX_GROUP_MEMBERS = 200;
 
 const channelError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
+const presentThread = (thread) => {
+  if (!thread) return thread;
+  const { avatarStorageKey, ...safe } = thread;
+  return {
+    ...safe,
+    avatarUrl: avatarStorageKey ? `/api/chat/groups/${encodeURIComponent(String(thread.id))}/avatar-file` : (thread.avatarUrl || null),
+  };
+};
+
 async function getManagedChannel(organizationId, threadId) {
   const thread = await prisma.chatThread.findFirst({
     where: { id: threadId, organizationId },
@@ -45,7 +54,7 @@ async function listThreads(organizationId, userId, query = {}) {
     }),
     prisma.chatMember.count({ where }),
   ]);
-  const records = memberships.map((m) => m.thread);
+  const records = memberships.map((m) => presentThread(m.thread));
   return { records, ...paginationMeta(total, page, limit) };
 }
 
@@ -93,7 +102,7 @@ async function getMessages(organizationId, userId, threadId, query = {}) {
   // Page 1 is the NEWEST page; higher pages are older history. Each page is
   // returned oldest-first so the client can render it as-is or prepend it.
   const { page, limit, skip } = parsePagination(query, { defaultLimit: 50, maxLimit: 200 });
-  const where = { threadId, organizationId };
+  const where = { threadId, organizationId, ...(member.clearedAt ? { createdAt: { gt: member.clearedAt } } : {}) };
   const [newestFirst, total] = await Promise.all([
     prisma.chatMessage.findMany({
       where,
@@ -138,6 +147,28 @@ async function sendMessage(organizationId, userId, threadId, body) {
   // People who are not looking at the chat still get an alert in the bell.
   void require("./notification.service").notifyChatMessage({ organizationId, threadId, senderUserId: userId, body: text });
   return message;
+}
+
+async function deleteMessage(organizationId, userId, threadId, messageId, actorRole) {
+  const member = await prisma.chatMember.findFirst({ where: { threadId, userId, thread: { organizationId } } });
+  if (!member) throw channelError("Not a member of this thread", 403);
+  const message = await prisma.chatMessage.findFirst({ where: { id: messageId, threadId, organizationId } });
+  if (!message) throw channelError("Message not found", 404);
+  const canDelete = message.senderUserId === userId || ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"].includes(actorRole);
+  if (!canDelete) throw channelError("You can delete only your own messages", 403);
+  if (message.deletedAt) return { id: message.id, deletedAt: message.deletedAt };
+  const deletedAt = new Date();
+  await prisma.chatMessage.update({ where: { id: message.id }, data: { body: "This message was deleted", deletedAt, deletedByUserId: userId } });
+  broadcastToThread(threadId, { organizationId, action: "deleted", messageId: message.id, deletedAt });
+  return { id: message.id, deletedAt };
+}
+
+async function clearChat(organizationId, userId, threadId) {
+  const member = await prisma.chatMember.findFirst({ where: { threadId, userId, thread: { organizationId } } });
+  if (!member) throw channelError("Not a member of this thread", 403);
+  const clearedAt = new Date();
+  await prisma.chatMember.update({ where: { id: member.id }, data: { clearedAt } });
+  return { threadId, clearedAt };
 }
 
 async function createGroup(organizationId, userId, { title, userIds }) {
@@ -206,11 +237,26 @@ async function updateGroup(organizationId, threadId, { title }) {
   const name = String(title || "").trim();
   if (!name) throw channelError("Channel name is required");
   if (name.length > MAX_GROUP_TITLE) throw channelError(`Channel name must be ${MAX_GROUP_TITLE} characters or fewer`);
-  return prisma.chatThread.update({
+  return presentThread(await prisma.chatThread.update({
     where: { id: current.id },
     data: { title: name },
     include: { members: { include: { user: { select: { id: true, email: true, role: true, employee: { select: { firstName: true, lastName: true, employeeCode: true, department: { select: { name: true } } } } } } } } },
-  });
+  }));
+}
+
+async function setGroupAvatar(organizationId, threadId, uploaded) {
+  await getManagedChannel(organizationId, threadId);
+  const data = uploaded && typeof uploaded === "object"
+    ? { avatarUrl: null, avatarStorageKey: uploaded.key }
+    : { avatarUrl: uploaded, avatarStorageKey: null };
+  return presentThread(await prisma.chatThread.update({ where: { id: threadId }, data }));
+}
+
+async function getGroupAvatar(organizationId, userId, threadId) {
+  const member = await prisma.chatMember.findFirst({ where: { threadId, userId, thread: { organizationId } }, include: { thread: { select: { avatarStorageKey: true } } } });
+  if (!member) throw channelError("Not a member of this thread", 403);
+  if (!member.thread.avatarStorageKey) throw channelError("Channel avatar not found", 404);
+  return member.thread.avatarStorageKey;
 }
 
 async function deleteGroup(organizationId, threadId) {
@@ -259,4 +305,4 @@ async function listTeammates(organizationId, userId, query = {}) {
   return { records: users, ...paginationMeta(total, page, limit) };
 }
 
-module.exports = { listThreads, openDirect, createGroup, updateGroup, deleteGroup, getMessages, sendMessage, listTeammates };
+module.exports = { listThreads, openDirect, createGroup, updateGroup, setGroupAvatar, getGroupAvatar, deleteGroup, getMessages, sendMessage, deleteMessage, clearChat, listTeammates };

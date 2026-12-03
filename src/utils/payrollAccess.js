@@ -9,13 +9,13 @@ const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
 // are not allowed to create or finalize payroll.
 const PAYROLL_APPROVER_ROLES = [...ADMIN_ROLES, "HR"];
 /** Final payroll status moves are available to company admins and HR payroll operators. */
-const ADMIN_ONLY_STATUSES = ["APPROVED", "REJECTED", "DISBURSED"];
+const ADMIN_ONLY_STATUSES = ["APPROVED", "REJECTED", "DISBURSED", "ON_HOLD"];
 
 const forbidden = (message) => Object.assign(new Error(message), { statusCode: 403 });
 
 const assertCanSetStatus = (role, status) => {
   if (!PAYROLL_APPROVER_ROLES.includes(role) && ADMIN_ONLY_STATUSES.includes(status)) {
-    throw forbidden("Only a company/platform admin or HR payroll operator can approve, reject or disburse payroll.");
+    throw forbidden("Only a company/platform admin or HR payroll operator can approve, reject, hold or disburse payroll.");
   }
 };
 

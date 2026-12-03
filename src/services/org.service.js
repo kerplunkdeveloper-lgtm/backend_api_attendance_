@@ -39,7 +39,8 @@ const presentOrganization = (organization) => {
   const hrAccess = Object.fromEntries(HR_ACCESS_AREAS.map((area) => [area, storedAccess[area] === undefined ? true : storedAccess[area] === true]));
   const configuredProfileFields = Array.isArray(storedAccess.MANDATORY_PROFILE_FIELDS) ? storedAccess.MANDATORY_PROFILE_FIELDS.filter((field) => MANDATORY_PROFILE_FIELD_OPTIONS.has(field)) : DEFAULT_MANDATORY_PROFILE_FIELDS;
   const configuredDocumentTypes = Array.isArray(storedAccess.MANDATORY_EMPLOYEE_DOCUMENTS) ? storedAccess.MANDATORY_EMPLOYEE_DOCUMENTS.filter((type) => EMPLOYEE_DOCUMENT_TYPES.includes(type)) : DEFAULT_MANDATORY_EMPLOYEE_DOCUMENTS;
-  return { ...presentOrganizationImage(safe), hrAccess, roleAccess: normalizeRoleAccess(storedAccess.ROLE_ACCESS), mandatoryProfileFields: configuredProfileFields, mandatoryEmployeeDocuments: configuredDocumentTypes, sso: ssoService.getConfiguration(organization) };
+  const customEmployeeDocuments = Array.isArray(storedAccess.CUSTOM_EMPLOYEE_DOCUMENTS) ? storedAccess.CUSTOM_EMPLOYEE_DOCUMENTS : [];
+  return { ...presentOrganizationImage(safe), hrAccess, roleAccess: normalizeRoleAccess(storedAccess.ROLE_ACCESS), mandatoryProfileFields: configuredProfileFields, mandatoryEmployeeDocuments: configuredDocumentTypes, customEmployeeDocuments, sso: ssoService.getConfiguration(organization) };
 };
 
 async function getSettings(organizationId) {
@@ -65,6 +66,9 @@ async function updateSettings(organizationId, payload, actor = {}) {
     const unsupported = Object.keys(payload || {}).filter((key) => !["mandatoryProfileFields", "mandatoryEmployeeDocuments"].includes(key));
     if (unsupported.length) throw Object.assign(new Error("Managers can update mandatory profile fields only."), { statusCode: 403 });
   }
+  if (payload.customEmployeeDocuments !== undefined && !["SUPER_ADMIN", "COMPANY_ADMIN"].includes(actor.role)) {
+    throw Object.assign(new Error("Only Company Admin can create custom employee documents."), { statusCode: 403 });
+  }
   const currentAccess = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
   const existingAccess = currentAccess?.hrAccess && typeof currentAccess.hrAccess === "object" ? currentAccess.hrAccess : {};
   if (payload.hrAccess !== undefined) {
@@ -88,9 +92,27 @@ async function updateSettings(organizationId, payload, actor = {}) {
   if (payload.mandatoryEmployeeDocuments !== undefined) {
     if (!Array.isArray(payload.mandatoryEmployeeDocuments)) throw Object.assign(new Error("Mandatory employee documents must be an array."), { statusCode: 400 });
     const types = [...new Set(payload.mandatoryEmployeeDocuments.map((type) => String(type).trim().toUpperCase()))];
-    const invalid = types.filter((type) => !EMPLOYEE_DOCUMENT_TYPES.includes(type));
+    const customTypes = Array.isArray(payload.customEmployeeDocuments)
+      ? payload.customEmployeeDocuments.map((item) => String(item?.type || "").trim().toUpperCase())
+      : Array.isArray(existingAccess.CUSTOM_EMPLOYEE_DOCUMENTS)
+        ? existingAccess.CUSTOM_EMPLOYEE_DOCUMENTS.map((item) => String(item?.type || "").trim().toUpperCase())
+        : [];
+    const invalid = types.filter((type) => !EMPLOYEE_DOCUMENT_TYPES.includes(type) && !customTypes.includes(type));
     if (invalid.length) throw Object.assign(new Error(`Unsupported document type: ${invalid[0]}`), { statusCode: 400 });
     data.hrAccess = { ...(data.hrAccess || existingAccess), MANDATORY_EMPLOYEE_DOCUMENTS: types };
+  }
+  if (payload.customEmployeeDocuments !== undefined) {
+    if (!Array.isArray(payload.customEmployeeDocuments)) throw Object.assign(new Error("Custom employee documents must be an array."), { statusCode: 400 });
+    const seen = new Set();
+    const custom = payload.customEmployeeDocuments.map((item) => {
+      const label = String(item?.label || "").trim();
+      const type = String(item?.type || `CUSTOM_${label}`).trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      const key = type.startsWith("CUSTOM_") ? type : `CUSTOM_${type}`;
+      if (!label || label.length > 80 || !/^CUSTOM_[A-Z0-9_]+$/.test(key) || seen.has(key)) throw Object.assign(new Error("Each custom document needs a unique valid name."), { statusCode: 400 });
+      seen.add(key);
+      return { type: key, label, description: String(item?.description || "Additional employee document").trim().slice(0, 160), hasExpiry: item?.hasExpiry === true };
+    });
+    data.hrAccess = { ...(data.hrAccess || existingAccess), CUSTOM_EMPLOYEE_DOCUMENTS: custom };
   }
   if (payload.requireAdminTwoFactor !== undefined) {
     const enable = payload.requireAdminTwoFactor === true || payload.requireAdminTwoFactor === "true";
