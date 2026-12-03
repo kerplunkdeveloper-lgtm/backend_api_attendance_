@@ -168,6 +168,13 @@ class OvertimeService {
         error.statusCode = 400;
         throw error;
       }
+      const today = await getOrgDateOnly(organizationId, new Date());
+      if (dateOnly < today) {
+        const error = new Error("Past overtime dates are not allowed. Request overtime on the same day before starting it.");
+        error.statusCode = 400;
+        error.code = "PAST_OVERTIME_DATE";
+        throw error;
+      }
 
       const attendance = await prisma.attendance.findFirst({
         where: { employeeId: employee.id, organizationId, date: dateOnly },
@@ -252,6 +259,13 @@ class OvertimeService {
     if (!attendance.checkOut) {
       const error = new Error("Cannot request overtime before punching out");
       error.statusCode = 400;
+      throw error;
+    }
+    const today = await getOrgDateOnly(organizationId, new Date());
+    if (attendance.date < today) {
+      const error = new Error("Past overtime dates are not allowed. Overtime must be requested on the same day.");
+      error.statusCode = 400;
+      error.code = "PAST_OVERTIME_DATE";
       throw error;
     }
 

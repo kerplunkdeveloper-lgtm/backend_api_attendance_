@@ -2,6 +2,7 @@
 
 
 const authService = require("../services/auth.service");
+const auditService = require("../services/audit.service");
 const { sendControllerError } = require("../utils/controllerError");
 
 const isWebClient = (req) => {
@@ -14,6 +15,56 @@ const isWebClient = (req) => {
 // Web clients use secure HTTP-only cookies; native/mobile clients receive the refresh token in the response payload.
 const refreshTokenForClient = (req, token) =>
   isWebClient(req) ? {} : (token ? { refreshToken: token } : {});
+
+function loginDeviceSummary(req, clientPlatform) {
+  const userAgent = String(req.headers["user-agent"] || "").toLowerCase();
+  const deviceType = /ipad|tablet/.test(userAgent)
+    ? "Tablet"
+    : /android|iphone|ipod|mobile|phone/.test(userAgent)
+      ? "Mobile"
+      : "Laptop/Desktop";
+  const browser = /edg\//.test(userAgent)
+    ? "Edge"
+    : /chrome\//.test(userAgent)
+      ? "Chrome"
+      : /firefox\//.test(userAgent)
+        ? "Firefox"
+        : /safari\//.test(userAgent) && !/chrome\//.test(userAgent)
+          ? "Safari"
+          : /postmanruntime/.test(userAgent)
+            ? "API client"
+            : "Browser";
+  return {
+    deviceType,
+    browser,
+    platform: String(clientPlatform || (isWebClient(req) ? "web" : "mobile")),
+    deviceName: `${deviceType} · ${browser}`,
+    deviceId: String(req.headers["x-device-id"] || "").trim() || null,
+  };
+}
+
+function recordSuccessfulLogin(req, result, clientPlatform, method = "Password") {
+  const user = result?.user;
+  if (!user?.organizationId || !user?.id) return;
+  const device = loginDeviceSummary(req, clientPlatform);
+  void auditService.logAction({
+    organizationId: user.organizationId,
+    userId: user.id,
+    action: "LOGIN",
+    entity: "AUTH",
+    entityId: user.id,
+    deviceId: device.deviceId,
+    deviceName: device.deviceName,
+    ipAddress: req.ip,
+    details: {
+      event: "LOGIN",
+      method,
+      deviceType: device.deviceType,
+      browser: device.browser,
+      platform: device.platform,
+    },
+  }).catch(() => {});
+}
 
 const isInfrastructureError = (error) => {
   const seen = new Set();
@@ -170,6 +221,7 @@ const loginWithGoogle = async (req, res) => {
     const { idToken, client } = req.body;
     const clientPlatform = client || req.headers["x-client-platform"] || null;
     const result = await authService.loginWithGoogle(idToken, clientPlatform);
+    recordSuccessfulLogin(req, result, clientPlatform, "Google");
     res.cookie("refreshToken", result.refreshToken, getCookieOptions(result.user?.role));
     return res.json({
       success: true,
@@ -211,6 +263,7 @@ const login = async (req, res) => {
         data: { twoFactorRequired: true, challengeToken: result.challengeToken, user: result.user },
       });
     }
+    recordSuccessfulLogin(req, result, clientPlatform, "Password");
     res.cookie("refreshToken", result.refreshToken, getCookieOptions(result.user?.role));
 
     return res.json({
@@ -239,6 +292,7 @@ const login = async (req, res) => {
 const verifyTwoFactorLogin = async (req, res) => {
   try {
     const result = await authService.verifyTwoFactorLogin(req.body.challengeToken, req.body.code);
+    recordSuccessfulLogin(req, result, req.body.client || req.headers["x-client-platform"] || null, "Password + 2FA");
     res.cookie("refreshToken", result.refreshToken, getCookieOptions(result.user?.role));
     return res.json({ success: true, message: "Login successful", data: { accessToken: result.accessToken, token: result.accessToken, ...refreshTokenForClient(req, result.refreshToken), user: result.user } });
   } catch (error) { return sendControllerError(res, error, { fallbackStatus: 401 }); }

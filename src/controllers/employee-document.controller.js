@@ -99,8 +99,14 @@ class EmployeeDocumentController {
       );
       res.setHeader("Content-Type", file.contentType);
       res.setHeader("Content-Disposition", `inline; filename="${String(file.fileName).replace(/[\"\r\n]/g, "_")}"`);
+      // Employee documents are private content. Do not let Express, the
+      // browser, or Cloudflare turn a preview into a body-less 304 response.
+      res.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Vary", "Authorization, Cookie");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Length", file.buffer.length);
-      return res.status(200).send(file.buffer);
+      return res.status(200).end(file.buffer);
     } catch (error) {
       next(error);
     }
