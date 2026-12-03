@@ -1847,6 +1847,7 @@ model EmployeeDocument {
   organizationId     String
   employeeId         String
   documentType       EmployeeDocumentType
+  customDocumentType String?
   title              String?
   fileName           String
   fileUrl            String
@@ -2309,6 +2310,8 @@ model ChatThread {
   id             String   @id @default(uuid())
   organizationId String
   title          String?
+  avatarUrl      String?
+  avatarStorageKey String?
   isDirect       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -2325,6 +2328,7 @@ model ChatMember {
   threadId   String
   userId     String
   lastReadAt DateTime?
+  clearedAt  DateTime?
 
   thread ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
   user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -2338,6 +2342,8 @@ model ChatMessage {
   threadId       String
   senderUserId   String
   body           String   @db.Text
+  deletedAt      DateTime?
+  deletedByUserId String?
   createdAt      DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

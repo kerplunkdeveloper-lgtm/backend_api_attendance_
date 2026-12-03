@@ -166,7 +166,11 @@ const buildCompanyLeaveMap = (records, period) => {
     for (let t = first; t <= last; t += DAY_MS) {
       const key = toIsoKey(t);
       const previous = byKey.get(key);
-      byKey.set(key, { isPaid: previous ? previous.isPaid && Boolean(record.isPaid) : Boolean(record.isPaid) });
+      byKey.set(key, {
+        isPaid: previous ? previous.isPaid && Boolean(record.isPaid) : Boolean(record.isPaid),
+        titles: [...new Set([...(previous?.titles || []), record.title || "Company leave"])],
+        reason: record.reason || previous?.reason || null,
+      });
     }
   }
   return byKey;

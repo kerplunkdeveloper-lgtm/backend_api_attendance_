@@ -59,8 +59,9 @@ const LOCKED_PAYSLIP_STATUSES = ["APPROVED", "DISBURSED"];
 
 /** Allowed payslip status transitions. Disbursed is terminal. */
 const STATUS_TRANSITIONS = {
-  DRAFT: ["PENDING_APPROVAL", "APPROVED", "REJECTED"],
-  PENDING_APPROVAL: ["APPROVED", "REJECTED", "DRAFT"],
+  DRAFT: ["PENDING_APPROVAL", "ON_HOLD", "APPROVED", "REJECTED"],
+  PENDING_APPROVAL: ["APPROVED", "REJECTED", "DRAFT", "ON_HOLD"],
+  ON_HOLD: ["PENDING_APPROVAL", "APPROVED", "REJECTED"],
   APPROVED: ["DISBURSED", "REJECTED"],
   REJECTED: ["DRAFT", "PENDING_APPROVAL"],
   DISBURSED: [],
@@ -81,7 +82,7 @@ const productiveMinutesForShift = (shift) => {
 };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -97,7 +98,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, atten
     let lopDays = 0;
     let note = "No attendance recorded";
 
-    if (holiday) { category = "HOLIDAY"; lopDays = 0; note = "Paid company holiday"; }
+    if (holiday) { category = "HOLIDAY"; lopDays = 0; note = holidayByKey.get(dateKey)?.name || "Paid company holiday"; }
     else if (weekOff) { category = "WEEK_OFF"; lopDays = 0; note = "Weekly off"; }
     else if (halfDayLeaveByKey.has(dateKey)) {
       if (halfDayLeaveByKey.get(dateKey)) { category = "PAID_HALF_DAY_LEAVE"; note = "Approved paid half-day leave"; }
@@ -113,7 +114,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, atten
       const paid = Boolean(companyLeaveByKey.get(dateKey).isPaid);
       category = paid ? "COMPANY_LEAVE_PAID" : "COMPANY_LEAVE_UNPAID";
       lopDays = paid ? 0 : 1;
-      note = paid ? "Paid company leave" : "Unpaid company leave";
+      note = (companyLeaveByKey.get(dateKey).titles || []).join(", ") || (paid ? "Paid company leave" : "Unpaid company leave");
     } else if (!attendance && dateKey === todayKey) {
       category = "OPEN"; lopDays = 0; note = "Today is still in progress";
     } else {
@@ -204,6 +205,8 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, atten
       date: dateKey,
       status: category,
       note,
+      holidayName: category === "HOLIDAY" ? (holidayByKey.get(dateKey)?.name || null) : null,
+      companyLeaveTitles: category.startsWith("COMPANY_LEAVE") ? (companyLeaveByKey.get(dateKey)?.titles || []) : [],
       punchIn: attendance?.checkIn || null,
       punchOut: attendance?.checkOut || null,
       workingMinutes,
@@ -521,7 +524,11 @@ class PayrollService {
     });
     const attendanceStatusByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att.status]));
     const attendanceByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att]));
-    const approvedOtSessions = await prisma.overtimeRequest.findMany({
+    // Overtime session timestamps are additive columns. During a rolling
+    // deployment the API can briefly run against a database that has not
+    // applied their migration yet; payroll must still recalculate from
+    // attendance instead of turning the whole request into HTTP 500.
+    const approvedOtSessions = await safeOptionalFindMany(prisma.overtimeRequest, {
       where: {
         organizationId,
         employeeId,
@@ -551,9 +558,10 @@ class PayrollService {
         date: { gte: period.start, lte: period.end },
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
-      select: { date: true },
+      select: { date: true, name: true, type: true },
     });
     const holidayKeys = new Set(holidays.map((holiday) => toIsoKey(holiday.date)));
+    const holidayByKey = new Map(holidays.map((holiday) => [toIsoKey(holiday.date), holiday]));
 
     // Company-wide leave that covers this cycle: all employees, or only this branch
     const companyLeaves = await prisma.companyLeave.findMany({
@@ -563,7 +571,7 @@ class PayrollService {
         endDate: { gte: period.start },
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
-      select: { startDate: true, endDate: true, isPaid: true },
+      select: { startDate: true, endDate: true, title: true, reason: true, isPaid: true },
     });
     const companyLeaveByKey = buildCompanyLeaveMap(companyLeaves, period);
 
@@ -604,6 +612,7 @@ class PayrollService {
       asOf: todayDate,
       workingDays: parseWorkingDays(employee.shift?.workingDays),
       holidayKeys,
+      holidayByKey,
       attendanceByKey,
       approvedOvertimeByKey,
       attendanceOvertimeAllowed: !policy.requireOtApproval,
@@ -625,6 +634,17 @@ class PayrollService {
       pauseHourlyRate,
     });
 
+    const holidayList = dailyPayroll
+      .filter((row) => row.status === "HOLIDAY")
+      .map((row) => ({ date: row.date, name: row.holidayName || row.note }));
+    const companyLeaveList = dailyPayroll
+      .filter((row) => row.status === "COMPANY_LEAVE_PAID" || row.status === "COMPANY_LEAVE_UNPAID")
+      .map((row) => ({
+        date: row.date,
+        title: (row.companyLeaveTitles || []).join(", ") || row.note,
+        isPaid: row.status === "COMPANY_LEAVE_PAID",
+      }));
+
     let totalOvertimeMinutes = 0;
     if (!policy.requireOtApproval) {
       attendances.forEach((att) => {
@@ -633,11 +653,16 @@ class PayrollService {
       });
       totalOvertimeMinutes += [...approvedOvertimeByKey.values()].reduce((sum, minutes) => sum + Number(minutes || 0), 0);
     } else {
-      const approvedOt = await prisma.overtimeRequest.findMany({
+      const approvedOt = await safeOptionalFindMany(prisma.overtimeRequest, {
         where: {
           organizationId,
           employeeId,
           status: "APPROVED",
+          // Planned overtime is only payable after the employee actually
+          // starts and ends the approved OT session. An approved plan alone
+          // must not create overtime pay when punch-out was forgotten.
+          otCheckIn: { not: null },
+          otCheckOut: { not: null },
           attendance: { date: { gte: period.start, lte: period.end }, },
         },
         select: { approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
@@ -769,13 +794,18 @@ class PayrollService {
       },
       attendanceSummary: {
         presentDays: dayCounts.presentDays,
-        halfDays: dayCounts.halfDays,
+        // Include half-day attendance and approved half-day leave in the
+        // visible calendar count. This is display-only; LOP remains governed
+        // by the existing paid/unpaid rules above.
+        halfDays: dailyPayroll.filter((row) => ["HALF_DAY", "PAID_HALF_DAY_LEAVE", "UNPAID_HALF_DAY_LEAVE"].includes(row.status)).length,
         paidLeaveDays: dayCounts.paidLeaveDays,
         unpaidLeaveDays,
         lateCount,
         holidayDays: dayCounts.holidayDays,
+        holidayList,
         weekOffDays: dayCounts.weekOffDays,
         companyLeaveDays: dayCounts.companyLeaveDays,
+        companyLeaveList,
         overtimeMinutes: totalOvertimeMinutes,
         overtimeHours,
         overtimePay,
@@ -1178,10 +1208,12 @@ class PayrollService {
       doc.on("end", () => resolve(Buffer.concat(chunks)));
       doc.on("error", reject);
 
-      const money = (value) => `₹${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+      // PDFKit's built-in Helvetica font does not contain the rupee glyph.
+      // Use an ASCII currency prefix so exported values render reliably.
+      const money = (value) => `INR ${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
       const columns = [
-        ["Employee", 150], ["Code", 65], ["Branch", 95], ["Month", 42], ["Basic", 65],
-        ["Gross", 65], ["Late", 58], ["Pause", 58], ["LOP", 58], ["Deductions", 72], ["Net take-home", 78], ["Status", 70],
+        ["Employee", 125], ["Code", 52], ["Branch", 78], ["Month", 40], ["Basic", 64],
+        ["Gross", 64], ["Late", 50], ["Pause", 50], ["LOP", 50], ["Deductions", 68], ["Net take-home", 72], ["Status", 65],
       ];
       const values = (slip) => [
         `${slip.employee?.firstName || ""} ${slip.employee?.lastName || ""}`.trim() || "Employee",
@@ -1197,18 +1229,23 @@ class PayrollService {
         money(slip.netSalary),
         String(slip.status || "").replaceAll("_", " "),
       ];
-      const drawTable = () => {
+      const drawHeader = (y) => {
         const startX = doc.page.margins.left;
         const tableWidth = columns.reduce((sum, [, width]) => sum + width, 0);
-        let y = 92;
         doc.fillColor("#eef2ff").rect(startX, y, tableWidth, 22).fill();
         let x = startX;
         doc.font("Helvetica-Bold").fontSize(7).fillColor("#3730a3");
         columns.forEach(([label, width]) => { doc.text(label, x + 4, y + 7, { width: width - 8, ellipsis: true }); x += width; });
-        y += 22;
+        return y + 22;
+      };
+      const drawTable = () => {
+        const startX = doc.page.margins.left;
+        const tableWidth = columns.reduce((sum, [, width]) => sum + width, 0);
+        let y = drawHeader(92);
+        let x = startX;
         doc.font("Helvetica").fontSize(7);
         rows.forEach((slip, index) => {
-          if (y > doc.page.height - 36) { doc.addPage(); y = 30; }
+          if (y > doc.page.height - 36) { doc.addPage(); y = drawHeader(30); }
           if (index % 2 === 0) doc.fillColor("#f8fafc").rect(startX, y, tableWidth, 20).fill();
           x = startX;
           const cells = values(slip);
@@ -1224,7 +1261,7 @@ class PayrollService {
       const month = query.month || rows[0]?.month || "";
       const year = query.year || rows[0]?.year || "";
       doc.font("Helvetica-Bold").fontSize(18).fillColor("#0f172a").text("Payroll report", 24, 26);
-      doc.font("Helvetica").fontSize(9).fillColor("#64748b").text(`Period: ${month}/${year}  •  ${rows.length} employee${rows.length === 1 ? "" : "s"}`, 24, 52);
+      doc.font("Helvetica").fontSize(9).fillColor("#64748b").text(`Period: ${month}/${year}  -  ${rows.length} employee${rows.length === 1 ? "" : "s"}`, 24, 52);
       drawTable();
       doc.end();
     });
@@ -1663,6 +1700,7 @@ class PayrollService {
       attendance: {
         workingDays: payslip.workingDays,
         presentDays: Number(payslip.presentDays),
+        halfDays: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.filter((row) => ["HALF_DAY", "PAID_HALF_DAY_LEAVE", "UNPAID_HALF_DAY_LEAVE"].includes(row.status)).length : 0,
         paidLeaveDays: Number(payslip.paidLeaveDays),
         unpaidLeaveDays: Number(payslip.unpaidLeaveDays),
         lopDeduction: Number(payslip.unpaidLeaveDeduction || 0),

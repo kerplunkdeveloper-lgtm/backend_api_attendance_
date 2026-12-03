@@ -171,10 +171,19 @@ const getDocumentDefinitions = async (organizationId) => {
   const organization = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
   const stored = organization?.hrAccess && typeof organization.hrAccess === "object" ? organization.hrAccess : {};
   const configured = Array.isArray(stored.MANDATORY_EMPLOYEE_DOCUMENTS) ? new Set(stored.MANDATORY_EMPLOYEE_DOCUMENTS) : null;
-  return DOCUMENT_DEFINITIONS.map((definition) => ({
+  const builtIn = DOCUMENT_DEFINITIONS.map((definition) => ({
     ...definition,
     isMandatory: configured ? configured.has(definition.type) : definition.isMandatory,
   }));
+  const custom = Array.isArray(stored.CUSTOM_EMPLOYEE_DOCUMENTS) ? stored.CUSTOM_EMPLOYEE_DOCUMENTS.map((definition) => ({
+    type: String(definition.type || "").trim().toUpperCase(),
+    label: String(definition.label || "Custom document").trim(),
+    description: String(definition.description || "Additional employee document").trim(),
+    isMandatory: configured ? configured.has(String(definition.type || "").trim().toUpperCase()) : definition.isMandatory === true,
+    hasExpiry: definition.hasExpiry === true,
+    isCustom: true,
+  })).filter((definition) => /^CUSTOM_[A-Z0-9_]+$/.test(definition.type) && definition.label) : [];
+  return [...builtIn, ...custom];
 };
 
 // --------------------------------------------------
@@ -410,18 +419,21 @@ class EmployeeDocumentService {
       where: { organizationId, status: { in: WORKING_STATUSES }, user: { role: { notIn: ["COMPANY_ADMIN", "SUPER_ADMIN"] } }, ...(branchId ? { branchId: String(branchId) } : {}) },
       select: {
         id: true, employeeCode: true, firstName: true, lastName: true, branch: { select: { id: true, name: true } },
-        documents: { select: { documentType: true, status: true } },
+        documents: { select: { documentType: true, customDocumentType: true, status: true } },
       },
       orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
     });
     const definitions = await getDocumentDefinitions(organizationId);
     const mandatory = definitions.filter((definition) => definition.isMandatory);
     const rows = employees.map((employee) => {
-      const missing = mandatory.filter((definition) => !employee.documents.some((doc) => doc.documentType === definition.type && doc.status === "VERIFIED"));
-      const uploaded = mandatory.filter((definition) => employee.documents.some((doc) => doc.documentType === definition.type));
+      const matchesDefinition = (doc, definition) => definition.isCustom
+        ? doc.documentType === "OTHER" && doc.customDocumentType === definition.type
+        : doc.documentType === definition.type && !doc.customDocumentType;
+      const missing = mandatory.filter((definition) => !employee.documents.some((doc) => matchesDefinition(doc, definition) && doc.status === "VERIFIED"));
+      const uploaded = mandatory.filter((definition) => employee.documents.some((doc) => matchesDefinition(doc, definition)));
       return {
         employee: { id: employee.id, employeeCode: employee.employeeCode, firstName: employee.firstName, lastName: employee.lastName, branch: employee.branch },
-        missing: missing.map((definition) => ({ type: definition.type, label: definition.label, reason: employee.documents.some((doc) => doc.documentType === definition.type && doc.status === "REJECTED") ? "REJECTED" : "MISSING" })),
+        missing: missing.map((definition) => ({ type: definition.type, label: definition.label, reason: employee.documents.some((doc) => matchesDefinition(doc, definition) && doc.status === "REJECTED") ? "REJECTED" : "MISSING" })),
         uploadedMandatory: uploaded.length,
         totalMandatory: mandatory.length,
         completionPercentage: mandatory.length ? Math.round((uploaded.length / mandatory.length) * 100) : 100,
@@ -535,7 +547,9 @@ class EmployeeDocumentService {
     const checklist = definitions.map((definition) => {
       const matchingDocs = enrichedDocuments.filter(
         (document) =>
-          document.documentType === definition.type
+          definition.isCustom
+            ? document.documentType === "OTHER" && document.customDocumentType === definition.type
+            : document.documentType === definition.type && !document.customDocumentType
       );
 
       const isUploaded = matchingDocs.length > 0;
@@ -753,9 +767,8 @@ class EmployeeDocumentService {
       throw httpError("documentType is required.", 400);
     }
 
-    const validTypes = DOCUMENT_DEFINITIONS.map(
-      (definition) => definition.type
-    );
+    const definitions = await getDocumentDefinitions(organizationId);
+    const validTypes = definitions.map((definition) => definition.type);
 
     if (!validTypes.includes(documentType)) {
       throw httpError(
@@ -764,6 +777,8 @@ class EmployeeDocumentService {
       );
     }
 
+    const customDefinition = definitions.find((definition) => definition.type === documentType && definition.isCustom);
+    const storedDocumentType = customDefinition ? "OTHER" : documentType;
     const computedMimeType =
       mimeType || "application/octet-stream";
 
@@ -773,7 +788,7 @@ class EmployeeDocumentService {
     const stored = await storeDocument({
       organizationId,
       employeeId,
-      documentType,
+      documentType: storedDocumentType,
       fileBuffer,
       rawFileUrl,
       mimeType: computedMimeType,
@@ -788,7 +803,8 @@ class EmployeeDocumentService {
         data: {
           organizationId,
           employeeId,
-          documentType,
+          documentType: storedDocumentType,
+          customDocumentType: customDefinition ? documentType : null,
           title: title ? title.trim() : null,
           fileName: computedFileName.trim(),
           fileUrl: stored.fileUrl,

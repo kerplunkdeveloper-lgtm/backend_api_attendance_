@@ -57,7 +57,7 @@ const parsePastDate = (label, value, { allowFuture = false } = {}) => {
 };
 
 const GENDER_VALUES = ["MALE", "FEMALE"];
-const BLOOD_GROUP_VALUES = ["A_POSITIVE", "A_NEGATIVE", "B_POSITIVE", "B_NEGATIVE", "AB_POSITIVE", "AB_NEGATIVE", "O_POSITIVE", "O_NEGATIVE"];
+const BLOOD_GROUP_VALUES = ["A_POSITIVE", "A_NEGATIVE", "B_POSITIVE", "B_NEGATIVE", "AB_POSITIVE", "AB_NEGATIVE", "A1B_POSITIVE", "A1B_NEGATIVE", "O_POSITIVE", "O_NEGATIVE"];
 const MARITAL_STATUS_VALUES = ["MARRIED", "UNMARRIED", "DIVORCED", "WIDOWED"];
 
 /** Blank means "not recorded". Anything else must be Male or Female. */
