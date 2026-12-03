@@ -132,9 +132,12 @@ class OnboardingController {
       const file = await onboardingService.getPortalDocumentContent(req.params.token, req.params.documentId);
       res.setHeader("Content-Type", file.contentType);
       res.setHeader("Content-Disposition", `inline; filename="${String(file.fileName).replace(/[\"\r\n]/g, "_")}"`);
-      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Vary", "Authorization, Cookie");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      return res.status(200).send(file.buffer);
+      res.setHeader("Content-Length", file.buffer.length);
+      return res.status(200).end(file.buffer);
     } catch (err) { next(err); }
   }
 
@@ -143,9 +146,12 @@ class OnboardingController {
       const file = await onboardingService.getCandidateDocumentContent(req.user.organizationId, req.params.id, req.params.documentId);
       res.setHeader("Content-Type", file.contentType);
       res.setHeader("Content-Disposition", `inline; filename="${String(file.fileName).replace(/[\"\r\n]/g, "_")}"`);
-      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Vary", "Authorization, Cookie");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      return res.status(200).send(file.buffer);
+      res.setHeader("Content-Length", file.buffer.length);
+      return res.status(200).end(file.buffer);
     } catch (err) { next(err); }
   }
 
