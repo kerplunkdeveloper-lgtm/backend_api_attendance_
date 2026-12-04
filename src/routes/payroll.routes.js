@@ -121,6 +121,13 @@ router.patch(
   payrollController.updateStatus,
 );
 
+// Payroll operator can correct the final OT payout before approval/disbursement.
+router.patch(
+  "/payslips/:id/overtime-amount",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "HR"),
+  payrollController.updateOvertimeAmount,
+);
+
 // Distribute one approved payslip and notify only that employee.
 router.post(
   "/payslips/:id/disburse",

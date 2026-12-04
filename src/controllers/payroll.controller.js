@@ -332,6 +332,19 @@ class PayrollController {
     } catch (err) { return fail(res, err); }
   }
 
+  async updateOvertimeAmount(req, res) {
+    try {
+      const result = await payrollService.updatePayslipOvertimeAmount(
+        req.user.organizationId,
+        req.params.id,
+        req.user.id,
+        req.body?.overtimePay,
+        req.body?.reason,
+      );
+      return res.status(200).json({ success: true, message: "Final overtime amount updated", data: result });
+    } catch (err) { return fail(res, err); }
+  }
+
   async getPayslipDetails(req, res) {
     try {
       const { id } = req.params;
