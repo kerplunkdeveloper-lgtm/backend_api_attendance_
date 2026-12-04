@@ -119,11 +119,19 @@ const classifyPayrollDays = ({
   for (let t = period.start.getTime(); t <= last; t += DAY_MS) {
     const key = toIsoKey(t);
     const status = attendanceStatusByKey.get(key);
+    const hasWorkedAttendance = ["PRESENT", "WORK_FROM_HOME", "SHORT_HOURS", "LATE", "HALF_DAY"].includes(status);
 
-    if (holidayKeys.has(key) || status === "HOLIDAY") {
-      result.holidayDays += 1;
+    if (companyLeaveByKey.has(key) && !hasWorkedAttendance) {
+      // Company leave is its own payroll category. Do this before holiday and
+      // weekly-off handling so an uploaded company leave never disappears from
+      // the separate Company Leave count.
+      result.companyLeaveDays += 1;
+      if (companyLeaveByKey.get(key).isPaid) result.paidLeaveDays += 1;
+      else result.unpaidLeaveDays += 1;
     } else if (status === "WEEK_OFF" || !workingDays.has(new Date(t).getUTCDay())) {
       result.weekOffDays += 1;
+    } else if (holidayKeys.has(key) || status === "HOLIDAY") {
+      result.holidayDays += 1;
     } else if (halfDayLeaveByKey.has(key)) {
       if (halfDayLeaveByKey.get(key)) result.paidLeaveDays += 0.5;
       else result.unpaidLeaveDays += 0.5;
@@ -139,11 +147,6 @@ const classifyPayrollDays = ({
     } else if (status === "ON_LEAVE") {
       if (unpaidLeaveKeys.has(key)) result.unpaidLeaveDays += 1;
       else result.paidLeaveDays += 1;
-    } else if (companyLeaveByKey.has(key)) {
-      // Company-wide leave with no attendance record: paid or loss of pay as the company set it.
-      result.companyLeaveDays += 1;
-      if (companyLeaveByKey.get(key).isPaid) result.paidLeaveDays += 1;
-      else result.unpaidLeaveDays += 1;
     } else if (!status && key === todayKey) {
       // Today is still in progress and has no record yet, so it is not a loss-of-pay day.
     } else {

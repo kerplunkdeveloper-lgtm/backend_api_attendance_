@@ -79,6 +79,7 @@ enum SupportTicketCategory {
   CHAT
   BILLING
   BUG
+  IT_SUPPORT
   OTHER
 }
 
@@ -374,6 +375,7 @@ model AttendancePolicy {
   payrollCycleEndDay            Int      @default(31) // Payroll period end day (1-31, 31 = last day of month)
   payrollDayBasis               String   @default("ACTUAL_DAYS") // ACTUAL_DAYS, FIXED_30, WORKING_DAYS
   halfDayThresholdMinutes       Int      @default(240) // 4h = HALF_DAY trigger
+  halfDaySalaryMode             String   @default("HALF_DAY_RATE") // HALF_DAY_RATE or PRO_RATA_HOURS
   maxLatesBeforeDeduction       Int      @default(3) // First N lates are free
   lateDeductionPercent          Decimal  @default(0.25) @db.Decimal(4, 2) // % of daily rate per extra late
   breakDeductionEnabled         Boolean  @default(false)
@@ -381,8 +383,8 @@ model AttendancePolicy {
   breakGraceMinutes             Int      @default(0)
   lunchGraceMinutes             Int      @default(0)
   pauseDeductionSalaryBasis     String   @default("BASE_SALARY") // BASE_SALARY, GROSS_SALARY, MONTHLY_CTC
-  breakDeductionMethod          String   @default("HOURLY_RATE") // HOURLY_RATE or FIXED_PER_MINUTE
-  lunchDeductionMethod          String   @default("HOURLY_RATE") // HOURLY_RATE or FIXED_PER_MINUTE
+  breakDeductionMethod          String   @default("HOURLY_RATE") // HOURLY_RATE, FIXED_PER_MINUTE or HALF_DAY_SALARY
+  lunchDeductionMethod          String   @default("HOURLY_RATE") // HOURLY_RATE, FIXED_PER_MINUTE or HALF_DAY_SALARY
   breakFixedPerMinute           Decimal  @default(0) @db.Decimal(10, 2)
   lunchFixedPerMinute           Decimal  @default(0) @db.Decimal(10, 2)
   maxPauseDeductionPerDay       Decimal  @default(0) @db.Decimal(10, 2) // 0 = unlimited
@@ -1051,6 +1053,10 @@ model Attendance {
   workingMinutes       Int              @default(0)
   breakMinutes         Int              @default(0)
   lunchMinutes         Int              @default(0)
+  // Captured when the day is completed so later policy changes do not
+  // recalculate historical break/lunch deductions.
+  breakDeductionEnabledSnapshot Boolean?
+  lunchDeductionEnabledSnapshot Boolean?
   lateMinutes          Int              @default(0)
   earlyMinutes         Int              @default(0)
   overtimeMinutes      Int              @default(0)
@@ -1474,6 +1480,10 @@ model SupportTicket {
   subject         String
   description     String                @db.Text
   category        SupportTicketCategory @default(OTHER)
+  supportTeam     String?               @default("IT_SUPPORT")
+  requestType     String?
+  assetType       String?
+  expectedDeliveryDate DateTime?
   priority        SupportTicketPriority @default(NORMAL)
   status          SupportTicketStatus   @default(OPEN)
   sourcePage      String?

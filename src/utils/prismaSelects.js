@@ -44,6 +44,7 @@ const policySelect = {
   payrollCycleEndDay: true,
   payrollDayBasis: true,
   halfDayThresholdMinutes: true,
+  halfDaySalaryMode: true,
   maxLatesBeforeDeduction: true,
   lateDeductionPercent: true,
   breakDeductionEnabled: true,

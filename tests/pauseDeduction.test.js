@@ -25,6 +25,17 @@ describe("pause salary deduction", () => {
     }), { extraMinutes: 15, amount: 37.5 });
   });
 
+  it("supports half-day salary deductions for extra break or lunch", () => {
+    assert.deepEqual(calculatePauseDeduction({
+      enabled: true,
+      actualMinutes: 90,
+      allowedMinutes: 60,
+      graceMinutes: 0,
+      method: "HALF_DAY_SALARY",
+      dailyRate: 1000,
+    }), { extraMinutes: 30, amount: 500 });
+  });
+
   it("does not deduct disabled or still-open sessions", () => {
     assert.deepEqual(calculatePauseDeduction({ enabled: false, actualMinutes: 100, allowedMinutes: 0, graceMinutes: 0, method: "HOURLY_RATE", hourlyRate: 100 }), { extraMinutes: 0, amount: 0 });
   });
