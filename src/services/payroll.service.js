@@ -1199,7 +1199,8 @@ class PayrollService {
     if (month) where.month = parseInt(month);
     if (year) where.year = parseInt(year);
     if (employeeId) where.employeeId = employeeId;
-    if (branchId && branchId !== "ALL") where.employee = { branchId };
+    if (branchId && branchId !== "ALL") where.employee = { ...(where.employee || {}), branchId };
+    if (query.departmentId && query.departmentId !== "ALL") where.employee = { ...(where.employee || {}), departmentId: query.departmentId };
     if (status && status !== "ALL") where.status = status;
 
     return await prisma.payslip.findMany({
@@ -1208,10 +1209,12 @@ class PayrollService {
         employee: {
           select: {
             id: true,
+            branchId: true,
+            departmentId: true,
             firstName: true,
             lastName: true,
             employeeCode: true,
-            department: { select: { name: true } },
+            department: { select: { id: true, name: true } },
             branch: { select: { id: true, name: true } },
           },
         },
@@ -1559,9 +1562,15 @@ class PayrollService {
   }
 
   /** Adjust only the final OT payout before payroll approval; attendance and OT minutes stay unchanged. */
-  async updatePayslipOvertimeAmount(organizationId, payslipId, adminUserId, rawAmount, reason) {
+  async updatePayslipOvertimeAmount(organizationId, payslipId, adminUserId, rawHours, rawAmount, reason) {
+    const overtimeHours = Number(rawHours);
     const overtimePay = Number(rawAmount);
     const note = String(reason || "").trim();
+    if (!Number.isFinite(overtimeHours) || overtimeHours < 0 || overtimeHours > 744) {
+      const error = new Error("Final overtime hours must be a valid number from 0 to 744");
+      error.statusCode = 400;
+      throw error;
+    }
     if (!Number.isFinite(overtimePay) || overtimePay < 0 || overtimePay > 100000000) {
       const error = new Error("Final overtime amount must be a valid amount of 0 or more");
       error.statusCode = 400;
@@ -1591,6 +1600,7 @@ class PayrollService {
       where: { id: payslipId },
       data: {
         overtimePay: amount,
+        overtimeHours: money.round(overtimeHours),
         overtimePayOverride: amount,
         overtimeAdjustmentNote: note,
         overtimeAdjustedBy: adminUserId,
