@@ -84,7 +84,7 @@ test("does not double-charge pause minutes as both short hours and pause deducti
     holidayKeys: new Set(),
     attendanceByKey: new Map([[
       "2027-02-01",
-      { status: "PRESENT", workingMinutes: 465, breakMinutes: 50, lunchMinutes: 0, checkIn: "2027-02-01T09:00:00.000Z", checkOut: "2027-02-01T18:00:00.000Z" },
+      { status: "PRESENT", workingMinutes: 465, breakMinutes: 50, lunchMinutes: 0, breakDeductionEnabledSnapshot: true, lunchDeductionEnabledSnapshot: false, checkIn: "2027-02-01T09:00:00.000Z", checkOut: "2027-02-01T18:00:00.000Z" },
     ]]),
     approvedOvertimeByKey: new Map(),
     unpaidLeaveKeys: new Set(),
@@ -106,4 +106,40 @@ test("does not double-charge pause minutes as both short hours and pause deducti
   assert.equal(row.shortfallMinutes, 0);
   assert.equal(row.hoursShortfallDeduction, 0);
   assert.equal(row.breakDeduction, 31.25);
+});
+
+test("does not apply today's pause setting to the previous month's last day", () => {
+  const rows = payroll.buildDailyPayrollLedger({
+    period: {
+      start: new Date("2027-01-31T00:00:00.000Z"),
+      end: new Date("2027-02-01T00:00:00.000Z"),
+    },
+    asOf: new Date("2027-02-01T23:59:59.000Z"),
+    workingDays: new Set([0, 1]),
+    holidayKeys: new Set(),
+    attendanceByKey: new Map([
+      ["2027-01-31", { status: "PRESENT", workingMinutes: 465, breakMinutes: 50, checkIn: "2027-01-31T09:00:00.000Z", checkOut: "2027-01-31T18:00:00.000Z" }],
+      ["2027-02-01", { status: "PRESENT", workingMinutes: 465, breakMinutes: 50, breakDeductionEnabledSnapshot: true, lunchDeductionEnabledSnapshot: false, checkIn: "2027-02-01T09:00:00.000Z", checkOut: "2027-02-01T18:00:00.000Z" }],
+    ]),
+    approvedOvertimeByKey: new Map(),
+    unpaidLeaveKeys: new Set(),
+    companyLeaveByKey: new Map(),
+    todayKey: "2027-02-02",
+    dailyRate: 1000,
+    hourlyRate: 125,
+    pauseHourlyRate: 125,
+    requiredProductiveMinutes: 480,
+    allowedBreakMinutes: 30,
+    allowedLunchMinutes: 60,
+    pausePolicy: { breakDeductionEnabled: true, lunchDeductionEnabled: false, breakGraceMinutes: 5, lunchGraceMinutes: 0, breakDeductionMethod: "HOURLY_RATE", lunchDeductionMethod: "HOURLY_RATE" },
+    overtimeMultiplier: 1.5,
+    lateComingRules: [],
+    maxLatesBeforeDeduction: 3,
+    lateDeductionPercent: 0.25,
+  });
+
+  assert.equal(rows[0].breakDeduction, 0);
+  assert.equal(rows[0].breakDeductionEnabled, false);
+  assert.equal(rows[1].breakDeduction, 31.25);
+  assert.equal(rows[1].breakDeductionEnabled, true);
 });
