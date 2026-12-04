@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const { normalizeExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
 const { proRataFinalSalary, encashableLeaveDays } = require("../utils/finalSettlementMath");
 const notificationService = require("./notification.service");
+const auditService = require("./audit.service");
 const { getPolicy, getOrgDateOnly } = require("./attendance.service");
 
 const EXIT_ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
@@ -74,6 +75,7 @@ class OffboardingService {
       noticePeriodDays = 30,
       reason,
       employeeComments,
+      terminateImmediately = false,
     } = payload;
 
     if (!employeeId || !reason) {
@@ -120,7 +122,24 @@ class OffboardingService {
     // HR or an admin acting for someone else. Their own resignation goes through review like anyone's.
     const isSelf = Boolean(initiatedByUser?.employee?.id) && initiatedByUser.employee.id === employeeId;
     const isHrInitiated = !isSelf && ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"].includes(initiatedByUser?.role);
-    const initialStatus = isHrInitiated && exitType === "TERMINATION" ? "NOTICE_PERIOD" : "RESIGNED";
+    if (exitType === "TERMINATION" && !isHrInitiated) {
+      throw httpError("Only HR or an administrator can initiate termination", 403);
+    }
+    if (terminateImmediately && exitType !== "TERMINATION") {
+      throw httpError("Immediate termination is only available for an involuntary termination", 400);
+    }
+    if (terminateImmediately && !["SUPER_ADMIN", "COMPANY_ADMIN"].includes(initiatedByUser?.role)) {
+      throw httpError("Only a company administrator can terminate an employee without notice", 403);
+    }
+    if (terminateImmediately && isSelf) {
+      throw httpError("You cannot terminate your own employee account", 403);
+    }
+
+    const immediate = Boolean(terminateImmediately) && exitType === "TERMINATION";
+    const effectiveDate = immediate ? new Date() : lwd;
+    const initialStatus = immediate
+      ? "TERMINATED"
+      : isHrInitiated && exitType === "TERMINATION" ? "NOTICE_PERIOD" : "RESIGNED";
 
     // 1. Create Exit Record and map notice-period employees
     const exitRecord = await prisma.$transaction(async (tx) => {
@@ -131,19 +150,23 @@ class OffboardingService {
           exitType,
           status: initialStatus,
           resignationDate: resDate,
-          preferredLastWorkingDate: lwd,
-          approvedLastWorkingDate: isHrInitiated ? lwd : null,
+          preferredLastWorkingDate: effectiveDate,
+          approvedLastWorkingDate: isHrInitiated ? effectiveDate : null,
           noticePeriodDays: noticeDays,
+          isNoticeWaived: immediate,
+          waivedNoticeDays: immediate ? noticeDays : 0,
           reason: reason.trim(),
           employeeComments: employeeComments ? employeeComments.trim() : null,
           hrReviewerId: isHrInitiated ? initiatedByUser.id : null,
           hrReviewedAt: isHrInitiated ? new Date() : null,
+          approvedById: immediate ? initiatedByUser.id : null,
+          approvedAt: immediate ? new Date() : null,
         },
       });
-      if (initialStatus === "NOTICE_PERIOD") {
+      if (initialStatus === "NOTICE_PERIOD" || initialStatus === "TERMINATED") {
         await tx.employee.update({
           where: { id: employeeId },
-          data: { status: "NOTICE_PERIOD" },
+          data: { status: initialStatus, lastWorkingDay: immediate ? effectiveDate : undefined },
         });
       }
       return created;
@@ -160,6 +183,27 @@ class OffboardingService {
           itemDescription: item.itemDescription,
           status: "PENDING",
         },
+      });
+    }
+
+    if (immediate && employee.userId) {
+      await prisma.user.update({ where: { id: employee.userId }, data: { isActive: false } });
+      await prisma.refreshToken.deleteMany({ where: { userId: employee.userId } });
+    }
+
+    if (immediate) {
+      await auditService.logAction({
+        organizationId,
+        userId: initiatedByUser.id,
+        action: "TERMINATE",
+        entity: "EMPLOYEE",
+        entityId: employeeId,
+        employeeId,
+        branchId: employee.branchId,
+        eventType: "EMPLOYEE_TERMINATED_WITHOUT_NOTICE",
+        riskLevel: "HIGH",
+        reviewStatus: "NOT_REQUIRED",
+        details: { reason: reason.trim(), effectiveDate: effectiveDate.toISOString(), noticePeriodDays: noticeDays },
       });
     }
 
@@ -187,6 +231,20 @@ class OffboardingService {
       }
     } catch (notifErr) {
       console.warn("Notification dispatch failed:", notifErr.message);
+    }
+
+    if (immediate && employee.userId) {
+      try {
+        await notificationService.createNotification({
+          organizationId,
+          userId: employee.userId,
+          title: "Employment terminated",
+          message: `Your employment ended effective ${effectiveDate.toISOString().split("T")[0]}. Please contact HR for Full & Final settlement and exit documents.`,
+          type: "SYSTEM",
+        });
+      } catch (notifErr) {
+        console.warn("Termination notification failed:", notifErr.message);
+      }
     }
 
     return await this.getExitDetails(organizationId, exitRecord.id);
