@@ -1093,6 +1093,10 @@ class PayrollService {
         otherAllowance: payroll.salaryBreakdown.otherAllowance || 0,
         allowancesTotal: payroll.salaryBreakdown.allowancesTotal,
         overtimePay: payroll.salaryBreakdown.overtimePay,
+        overtimePayOverride: null,
+        overtimeAdjustmentNote: null,
+        overtimeAdjustedBy: null,
+        overtimeAdjustedAt: null,
         grossSalary: payroll.salaryBreakdown.grossSalary,
         unpaidLeaveDeduction: payroll.deductions.unpaidLeaveDeduction || 0,
         hoursShortfallDeduction: payroll.deductions.hoursShortfallDeduction || 0,
@@ -1551,6 +1555,50 @@ class PayrollService {
         where: { id: payslipId },
         data,
       });
+    });
+  }
+
+  /** Adjust only the final OT payout before payroll approval; attendance and OT minutes stay unchanged. */
+  async updatePayslipOvertimeAmount(organizationId, payslipId, adminUserId, rawAmount, reason) {
+    const overtimePay = Number(rawAmount);
+    const note = String(reason || "").trim();
+    if (!Number.isFinite(overtimePay) || overtimePay < 0 || overtimePay > 100000000) {
+      const error = new Error("Final overtime amount must be a valid amount of 0 or more");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (note.length < 3 || note.length > 1000) {
+      const error = new Error("A reason is required for the overtime amount adjustment");
+      error.statusCode = 400;
+      throw error;
+    }
+    const existing = await prisma.payslip.findFirst({ where: { id: payslipId, organizationId } });
+    if (!existing) {
+      const error = new Error("Payslip not found");
+      error.statusCode = 404;
+      throw error;
+    }
+    if (["APPROVED", "DISBURSED", "PAID"].includes(String(existing.status))) {
+      const error = new Error("Final overtime amount cannot be changed after payroll approval or disbursement");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const amount = money.round(overtimePay);
+    const grossSalary = money.sum(existing.baseSalary, existing.hra, existing.transport, existing.special, existing.otherAllowance, amount);
+    const netSalary = money.atLeastZero(money.subtract(money.sum(grossSalary, existing.reimbursements), existing.deductionsTotal));
+    return prisma.payslip.update({
+      where: { id: payslipId },
+      data: {
+        overtimePay: amount,
+        overtimePayOverride: amount,
+        overtimeAdjustmentNote: note,
+        overtimeAdjustedBy: adminUserId,
+        overtimeAdjustedAt: new Date(),
+        grossSalary,
+        netSalary,
+      },
+      include: { employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } } },
     });
   }
 

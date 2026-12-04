@@ -1338,6 +1338,10 @@ model Payslip {
   otherAllowance           Decimal   @default(0) @db.Decimal(10, 2)
   allowancesTotal          Decimal   @db.Decimal(10, 2)
   overtimePay              Decimal   @db.Decimal(10, 2)
+  overtimePayOverride      Decimal?  @db.Decimal(10, 2)
+  overtimeAdjustmentNote   String?
+  overtimeAdjustedBy       String?
+  overtimeAdjustedAt       DateTime?
   grossSalary              Decimal   @default(0) @db.Decimal(10, 2)
   unpaidLeaveDeduction     Decimal   @default(0) @db.Decimal(10, 2)
   hoursShortfallDeduction  Decimal   @default(0) @db.Decimal(10, 2)
