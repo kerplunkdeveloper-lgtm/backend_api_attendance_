@@ -358,7 +358,7 @@ async function generatePayslipPdf(details) {
     curY += netH + 14;
 
     // ── 7. Detailed Deduction Explanation Box (Employee-friendly clarity) ────────
-    const explH = 46;
+    const explH = 70;
     doc.roundedRect(L, curY, W, explH, 6).fillAndStroke(C.softBg, C.border);
 
     doc.font("Helvetica-Bold").fontSize(7.5).fillColor(C.ink);
@@ -376,9 +376,17 @@ async function generatePayslipPdf(details) {
     const shortfallDed = details.attendance?.hoursShortfallDeduction || 0;
     const permDed = details.attendance?.permissionDeduction || 0;
     const lateDed = details.attendance?.lateDeduction || 0;
+    const halfDayRows = Array.isArray(details.dailyPayroll) ? details.dailyPayroll.filter((row) => row.status === "HALF_DAY") : [];
+    const halfDayMode = details.attendance?.halfDaySalaryMode || halfDayRows.find((row) => row.halfDaySalaryMode)?.halfDaySalaryMode || "HALF_DAY_RATE";
+    const halfDayDed = details.attendance?.halfDayDeduction ?? halfDayRows.reduce((sum, row) => sum + Number(row.halfDayDeduction || 0), 0);
+    const breakMethod = details.attendance?.breakDeductionMethod === "HALF_DAY_SALARY" ? "half-day salary" : details.attendance?.breakDeductionMethod === "FIXED_PER_MINUTE" ? "fixed per minute" : "hourly rate";
+    const lunchMethod = details.attendance?.lunchDeductionMethod === "HALF_DAY_SALARY" ? "half-day salary" : details.attendance?.lunchDeductionMethod === "FIXED_PER_MINUTE" ? "fixed per minute" : "hourly rate";
 
     const explLine2 = `• Leave Deduction (Loss of Pay): ${lopDays} unpaid days = ${formatInr(lopDed)}. Hour/Permission Deduction: ${formatInr(permDed)}. Late Marks: ${formatInr(lateDed)}.`;
     text(`${explLine2} Short Hours: ${formatInr(shortfallDed)}.`, L + 10, curY + 31, { width: W - 20, ellipsis: true });
+    const halfDayRule = halfDayMode === "PRO_RATA_HOURS" ? "actual hours worked" : "50% of the daily rate";
+    text(`• Half-day rule: ${halfDayRule}; half-day deduction: ${formatInr(halfDayDed)}.`, L + 10, curY + 43, { width: W - 20, ellipsis: true });
+    text(`• Break: ${breakMethod} (${formatInr(details.attendance?.breakDeduction || 0)}). Lunch: ${lunchMethod} (${formatInr(details.attendance?.lunchDeduction || 0)}).`, L + 10, curY + 55, { width: W - 20, ellipsis: true });
 
     curY += explH + 16;
 

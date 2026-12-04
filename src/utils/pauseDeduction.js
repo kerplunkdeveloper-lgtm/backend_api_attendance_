@@ -5,12 +5,14 @@ const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
  * The allowance belongs to the employee's shift; the salary rate belongs to
  * the payroll calculation, so this helper stays independent of Prisma.
  */
-const calculatePauseDeduction = ({ enabled, actualMinutes, allowedMinutes, graceMinutes, method, fixedPerMinute, hourlyRate }) => {
+const calculatePauseDeduction = ({ enabled, actualMinutes, allowedMinutes, graceMinutes, method, fixedPerMinute, hourlyRate, dailyRate }) => {
   if (!enabled) return { extraMinutes: 0, amount: 0 };
   const extraMinutes = Math.max(0, Math.floor(Number(actualMinutes) || 0) - Math.floor(Number(allowedMinutes) || 0) - Math.floor(Number(graceMinutes) || 0));
   if (!extraMinutes) return { extraMinutes: 0, amount: 0 };
 
-  const amount = method === "FIXED_PER_MINUTE"
+  const amount = method === "HALF_DAY_SALARY"
+    ? (Number(dailyRate) || 0) * 0.5
+    : method === "FIXED_PER_MINUTE"
     ? extraMinutes * (Number(fixedPerMinute) || 0)
     : (extraMinutes / 60) * (Number(hourlyRate) || 0);
   return { extraMinutes, amount: round2(amount) };

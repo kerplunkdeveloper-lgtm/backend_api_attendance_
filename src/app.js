@@ -245,6 +245,10 @@ app.use("/company-leaves", companyLeaveRoutes);
 app.use("/leaves", leaveRoutes);
 app.use("/work-from-home", workFromHomeRoutes);
 app.use("/payroll", payrollRoutes);
+// Some live reverse proxies strip the /api prefix before forwarding. Keep the
+// async job routes available at the stripped path so queued payroll polling
+// works for both proxy modes.
+app.use("/jobs", asyncJobRoutes);
 app.use("/reports", reportRoutes);
 app.use("/notifications", notificationRoutes);
 app.use("/devices", deviceRoutes);

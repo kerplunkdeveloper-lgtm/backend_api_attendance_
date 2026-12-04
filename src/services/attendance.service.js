@@ -1366,6 +1366,8 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
         workingMinutes: metrics.workingMinutes,
         breakMinutes: totalBreakMinutes,
         lunchMinutes: totalLunchMinutes,
+        breakDeductionEnabledSnapshot: Boolean(policy.breakDeductionEnabled),
+        lunchDeductionEnabledSnapshot: Boolean(policy.lunchDeductionEnabled),
         lateMinutes: metrics.lateMinutes !== undefined ? metrics.lateMinutes : (attendance.lateMinutes || 0),
         earlyMinutes: metrics.earlyMinutes || 0,
         overtimeMinutes: metrics.overtimeMinutes || 0,

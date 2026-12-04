@@ -14,6 +14,7 @@ const DEFAULT_POLICY = {
   payrollCycleEndDay: 31,
   payrollDayBasis: "ACTUAL_DAYS",
   halfDayThresholdMinutes: 240,
+  halfDaySalaryMode: "HALF_DAY_RATE",
   maxLatesBeforeDeduction: 3,
   lateDeductionPercent: 0.25,
   breakDeductionEnabled: false,
@@ -73,6 +74,7 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   ...(policy || {}),
   organizationId,
   lateDeductionPercent: Number(policy?.lateDeductionPercent ?? DEFAULT_POLICY.lateDeductionPercent),
+  halfDaySalaryMode: ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(policy?.halfDaySalaryMode)) ? String(policy.halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode,
   breakDeductionEnabled: Boolean(policy?.breakDeductionEnabled ?? DEFAULT_POLICY.breakDeductionEnabled),
   lunchDeductionEnabled: Boolean(policy?.lunchDeductionEnabled ?? DEFAULT_POLICY.lunchDeductionEnabled),
   breakGraceMinutes: Number(policy?.breakGraceMinutes ?? DEFAULT_POLICY.breakGraceMinutes),
@@ -141,6 +143,7 @@ class PolicyService {
       payrollCycleEndDay,
       payrollDayBasis,
       halfDayThresholdMinutes,
+      halfDaySalaryMode,
       maxLatesBeforeDeduction,
       lateDeductionPercent,
       breakDeductionEnabled,
@@ -183,6 +186,7 @@ class PolicyService {
     if (payrollCycleEndDay !== undefined) payload.payrollCycleEndDay = normalizeCycleDay(payrollCycleEndDay, DEFAULT_POLICY.payrollCycleEndDay);
     if (payrollDayBasis !== undefined) payload.payrollDayBasis = normalizeDayBasis(payrollDayBasis, DEFAULT_POLICY.payrollDayBasis);
     if (halfDayThresholdMinutes !== undefined) payload.halfDayThresholdMinutes = boundedNumber("Half-day threshold", halfDayThresholdMinutes, { min: 0, max: 1440, integer: true });
+    if (halfDaySalaryMode !== undefined) payload.halfDaySalaryMode = ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(halfDaySalaryMode)) ? String(halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode;
     if (maxLatesBeforeDeduction !== undefined) payload.maxLatesBeforeDeduction = boundedNumber("Lates before deduction", maxLatesBeforeDeduction, { min: 0, max: 31, integer: true });
     if (lateDeductionPercent !== undefined) payload.lateDeductionPercent = boundedNumber("Late deduction (fraction of daily rate)", lateDeductionPercent, { min: 0, max: 1 });
     if (breakDeductionEnabled !== undefined) payload.breakDeductionEnabled = parseBoolean(breakDeductionEnabled);
@@ -190,8 +194,8 @@ class PolicyService {
     if (breakGraceMinutes !== undefined) payload.breakGraceMinutes = boundedNumber("Break grace minutes", breakGraceMinutes, { min: 0, max: 1440, integer: true });
     if (lunchGraceMinutes !== undefined) payload.lunchGraceMinutes = boundedNumber("Lunch grace minutes", lunchGraceMinutes, { min: 0, max: 1440, integer: true });
     if (pauseDeductionSalaryBasis !== undefined) payload.pauseDeductionSalaryBasis = ["BASE_SALARY", "GROSS_SALARY", "MONTHLY_CTC"].includes(String(pauseDeductionSalaryBasis)) ? String(pauseDeductionSalaryBasis) : DEFAULT_POLICY.pauseDeductionSalaryBasis;
-    if (breakDeductionMethod !== undefined) payload.breakDeductionMethod = ["HOURLY_RATE", "FIXED_PER_MINUTE"].includes(String(breakDeductionMethod)) ? String(breakDeductionMethod) : DEFAULT_POLICY.breakDeductionMethod;
-    if (lunchDeductionMethod !== undefined) payload.lunchDeductionMethod = ["HOURLY_RATE", "FIXED_PER_MINUTE"].includes(String(lunchDeductionMethod)) ? String(lunchDeductionMethod) : DEFAULT_POLICY.lunchDeductionMethod;
+    if (breakDeductionMethod !== undefined) payload.breakDeductionMethod = ["HOURLY_RATE", "FIXED_PER_MINUTE", "HALF_DAY_SALARY"].includes(String(breakDeductionMethod)) ? String(breakDeductionMethod) : DEFAULT_POLICY.breakDeductionMethod;
+    if (lunchDeductionMethod !== undefined) payload.lunchDeductionMethod = ["HOURLY_RATE", "FIXED_PER_MINUTE", "HALF_DAY_SALARY"].includes(String(lunchDeductionMethod)) ? String(lunchDeductionMethod) : DEFAULT_POLICY.lunchDeductionMethod;
     if (breakFixedPerMinute !== undefined) payload.breakFixedPerMinute = boundedNumber("Fixed break deduction per minute", breakFixedPerMinute, { min: 0, max: 100000 });
     if (lunchFixedPerMinute !== undefined) payload.lunchFixedPerMinute = boundedNumber("Fixed lunch deduction per minute", lunchFixedPerMinute, { min: 0, max: 100000 });
     if (maxPauseDeductionPerDay !== undefined) payload.maxPauseDeductionPerDay = boundedNumber("Maximum pause deduction per day", maxPauseDeductionPerDay, { min: 0, max: 100000 });
@@ -269,6 +273,7 @@ class PolicyService {
         delete legacyPayload.breakFixedPerMinute;
         delete legacyPayload.lunchFixedPerMinute;
         delete legacyPayload.maxPauseDeductionPerDay;
+        delete legacyPayload.halfDaySalaryMode;
         policy = await prisma.attendancePolicy.upsert({
           where: { organizationId },
           update: legacyPayload,

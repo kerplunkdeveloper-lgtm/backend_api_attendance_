@@ -4,7 +4,8 @@ const notificationService = require("./notification.service");
 
 const MANAGE_ROLES = ["SUPER_ADMIN", "DEVELOPER", "COMPANY_ADMIN", "MANAGER", "HR"];
 const SUPPORT_ROLES = ["SUPER_ADMIN", "DEVELOPER", "COMPANY_ADMIN", "MANAGER", "HR"];
-const CATEGORIES = ["ATTENDANCE", "PAYROLL", "PROFILE", "LEAVE", "EMPLOYEE", "CHAT", "BILLING", "BUG", "OTHER"];
+const CATEGORIES = ["ATTENDANCE", "PAYROLL", "PROFILE", "LEAVE", "EMPLOYEE", "CHAT", "BILLING", "BUG", "IT_SUPPORT", "OTHER"];
+const IT_REQUEST_TYPES = ["NEW_EQUIPMENT", "REPLACEMENT", "REPAIR", "SOFTWARE_ACCESS", "OTHER"];
 const PRIORITIES = ["LOW", "NORMAL", "HIGH", "URGENT"];
 const STATUSES = ["OPEN", "IN_PROGRESS", "WAITING_ON_USER", "RESOLVED", "CLOSED"];
 const MAX_TICKETS = 100;
@@ -72,6 +73,10 @@ function serializeTicket(ticket, includeInternal = false) {
     subject: ticket.subject,
     description: ticket.description,
     category: ticket.category,
+    supportTeam: ticket.supportTeam || null,
+    requestType: ticket.requestType || null,
+    assetType: ticket.assetType || null,
+    expectedDeliveryDate: ticket.expectedDeliveryDate || null,
     priority: ticket.priority,
     status: ticket.status,
     sourcePage: ticket.sourcePage,
@@ -161,6 +166,14 @@ async function create(organizationId, user, payload = {}) {
   const description = clean("Description", payload.description, 5000);
   const category = validEnum("Category", payload.category, CATEGORIES, "OTHER");
   const priority = validEnum("Priority", payload.priority, PRIORITIES, "NORMAL");
+  const supportTeam = category === "IT_SUPPORT" ? "IT_SUPPORT" : (clean("Support team", payload.supportTeam, 80, false) || null);
+  const requestType = category === "IT_SUPPORT" ? validEnum("Request type", payload.requestType, IT_REQUEST_TYPES, "OTHER") : null;
+  const assetType = category === "IT_SUPPORT" ? clean("Asset type", payload.assetType, 120) : null;
+  let expectedDeliveryDate = null;
+  if (category === "IT_SUPPORT" && payload.expectedDeliveryDate) {
+    expectedDeliveryDate = new Date(payload.expectedDeliveryDate);
+    if (Number.isNaN(expectedDeliveryDate.getTime())) fail("Expected delivery date is not valid.");
+  }
   const sourcePage = clean("Source page", payload.sourcePage, 500, false) || null;
   const userAgent = clean("Browser context", payload.userAgent, 500, false) || null;
   const reference = makeReference();
@@ -174,6 +187,10 @@ async function create(organizationId, user, payload = {}) {
         subject,
         description,
         category,
+        supportTeam,
+        requestType,
+        assetType,
+        expectedDeliveryDate,
         priority,
         sourcePage,
         userAgent,
@@ -220,6 +237,15 @@ async function update(organizationId, user, id, payload = {}) {
   const data = {};
   if (payload.status !== undefined) data.status = validEnum("Status", payload.status, STATUSES);
   if (payload.priority !== undefined) data.priority = validEnum("Priority", payload.priority, PRIORITIES);
+  if (payload.expectedDeliveryDate !== undefined) {
+    if (payload.expectedDeliveryDate === null || payload.expectedDeliveryDate === "") {
+      data.expectedDeliveryDate = null;
+    } else {
+      const date = new Date(payload.expectedDeliveryDate);
+      if (Number.isNaN(date.getTime())) fail("Expected delivery date is not valid.");
+      data.expectedDeliveryDate = date;
+    }
+  }
   if (payload.assignedToId !== undefined) {
     if (payload.assignedToId === null || payload.assignedToId === "") {
       data.assignedToId = null;

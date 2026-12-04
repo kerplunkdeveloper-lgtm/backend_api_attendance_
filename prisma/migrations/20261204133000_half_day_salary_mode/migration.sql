@@ -1,0 +1,1 @@
+ALTER TABLE "AttendancePolicy" ADD COLUMN "halfDaySalaryMode" TEXT NOT NULL DEFAULT 'HALF_DAY_RATE';

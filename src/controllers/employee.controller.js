@@ -509,6 +509,9 @@ const getEmployeeAvatarFile = async (req, res) => {
       select: {
         id: true,
         userId: true,
+        employeeCode: true,
+        firstName: true,
+        lastName: true,
         avatarStorageKey: true,
         user: { select: { avatarStorageKey: true } },
       },
@@ -573,6 +576,20 @@ const getEmployeeAvatarFile = async (req, res) => {
     res.setHeader("Content-Type", file.contentType);
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (String(req.query.download || "") === "1") {
+      const extension = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/gif": "gif",
+      }[file.contentType] || "jpg";
+      const baseName = [employee.employeeCode, employee.firstName, employee.lastName]
+        .filter(Boolean)
+        .join("-")
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "employee-avatar";
+      res.setHeader("Content-Disposition", `attachment; filename="${baseName}.${extension}"`);
+    }
 
     return res.status(200).send(file.buffer);
   } catch (error) {

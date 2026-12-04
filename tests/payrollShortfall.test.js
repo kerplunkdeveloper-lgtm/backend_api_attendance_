@@ -50,6 +50,32 @@ test("keeps the existing half-day rule separate from short-hour deductions", () 
   assert.equal(row.earnedSalary, 500);
 });
 
+test("supports pro-rata half-day salary calculation", () => {
+  const row = payroll.buildDailyPayrollLedger({
+    period,
+    asOf: period.end,
+    workingDays: new Set([1]),
+    holidayKeys: new Set(),
+    attendanceByKey: new Map([["2027-02-01", { status: "HALF_DAY", workingMinutes: 300 }]]),
+    approvedOvertimeByKey: new Map(),
+    unpaidLeaveKeys: new Set(),
+    companyLeaveByKey: new Map(),
+    todayKey: "2027-02-02",
+    dailyRate: 1000,
+    hourlyRate: 125,
+    requiredProductiveMinutes: 480,
+    overtimeMultiplier: 1.5,
+    halfDaySalaryMode: "PRO_RATA_HOURS",
+    lateComingRules: [],
+    maxLatesBeforeDeduction: 3,
+    lateDeductionPercent: 0.25,
+  })[0];
+
+  assert.equal(row.halfDayDeduction, 375);
+  assert.equal(row.lopDeduction, 375);
+  assert.equal(row.earnedSalary, 625);
+});
+
 test("does not double-charge pause minutes as both short hours and pause deduction", () => {
   const row = payroll.buildDailyPayrollLedger({
     period,

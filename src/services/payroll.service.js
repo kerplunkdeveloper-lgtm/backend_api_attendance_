@@ -82,7 +82,7 @@ const productiveMinutesForShift = (shift) => {
 };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE" }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -92,14 +92,22 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     const dateKey = toIsoKey(date);
     const attendance = attendanceByKey.get(dateKey);
     const workingDay = workingDays.has(date.getUTCDay());
+    const hasWorkedAttendance = ["PRESENT", "WORK_FROM_HOME", "SHORT_HOURS", "LATE", "HALF_DAY"].includes(attendance?.status);
+    const companyLeave = companyLeaveByKey.get(dateKey);
     const holiday = holidayKeys.has(dateKey) || attendance?.status === "HOLIDAY";
-    const weekOff = !holiday && (attendance?.status === "WEEK_OFF" || !workingDay);
+    const weekOff = !holiday && !companyLeave && (attendance?.status === "WEEK_OFF" || !workingDay);
     let category = "ABSENT";
     let lopDays = 0;
     let note = "No attendance recorded";
 
-    if (holiday) { category = "HOLIDAY"; lopDays = 0; note = holidayByKey.get(dateKey)?.name || "Paid company holiday"; }
-    else if (weekOff) { category = "WEEK_OFF"; lopDays = 0; note = "Weekly off"; }
+    if (weekOff) { category = "WEEK_OFF"; lopDays = 0; note = "Weekly off"; }
+    else if (companyLeave && !hasWorkedAttendance) {
+      const paid = Boolean(companyLeave.isPaid);
+      category = paid ? "COMPANY_LEAVE_PAID" : "COMPANY_LEAVE_UNPAID";
+      lopDays = paid ? 0 : 1;
+      note = (companyLeave.titles || []).join(", ") || (paid ? "Paid company leave" : "Unpaid company leave");
+    }
+    else if (holiday) { category = "HOLIDAY"; lopDays = 0; note = holidayByKey.get(dateKey)?.name || "Paid company holiday"; }
     else if (halfDayLeaveByKey.has(dateKey)) {
       if (halfDayLeaveByKey.get(dateKey)) { category = "PAID_HALF_DAY_LEAVE"; note = "Approved paid half-day leave"; }
       else { category = "UNPAID_HALF_DAY_LEAVE"; lopDays = 0.5; note = "Approved unpaid half-day leave"; }
@@ -110,11 +118,6 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     else if (attendance?.status === "ON_LEAVE") {
       if (unpaidLeaveKeys.has(dateKey)) { category = "UNPAID_LEAVE"; lopDays = 1; note = "Approved unpaid leave"; }
       else { category = "PAID_LEAVE"; note = "Approved paid leave"; }
-    } else if (companyLeaveByKey.has(dateKey)) {
-      const paid = Boolean(companyLeaveByKey.get(dateKey).isPaid);
-      category = paid ? "COMPANY_LEAVE_PAID" : "COMPANY_LEAVE_UNPAID";
-      lopDays = paid ? 0 : 1;
-      note = (companyLeaveByKey.get(dateKey).titles || []).join(", ") || (paid ? "Paid company leave" : "Unpaid company leave");
     } else if (!attendance && dateKey === todayKey) {
       category = "OPEN"; lopDays = 0; note = "Today is still in progress";
     } else {
@@ -146,7 +149,12 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       }
     }
 
-    const lopDeduction = dailyRate * lopDays;
+    const halfDayDeduction = category === "HALF_DAY"
+      ? halfDaySalaryMode === "PRO_RATA_HOURS"
+        ? round2(Number(dailyRate || 0) * Math.max(0, 1 - Math.min(recordedWorkingMinutes, requiredProductiveMinutes) / requiredProductiveMinutes))
+        : round2(Number(dailyRate || 0) * 0.5)
+      : 0;
+    const lopDeduction = category === "HALF_DAY" ? halfDayDeduction : dailyRate * lopDays;
     const approvedSessionMinutes = Number(approvedOvertimeByKey?.get(dateKey) || 0);
     // When overtime approval is required, raw extra attendance time is not
     // payable by itself. Only approved OT sessions may increase earnings.
@@ -172,29 +180,33 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     // When a pause deduction is enabled, remove the pause-over-allowance part
     // from generic short-hours deduction. Otherwise the same minutes would be
     // charged once as short hours and again as break/lunch deduction.
+    const breakDeductionEnabledForDay = attendance?.breakDeductionEnabledSnapshot ?? pausePolicy.breakDeductionEnabled;
+    const lunchDeductionEnabledForDay = attendance?.lunchDeductionEnabledSnapshot ?? pausePolicy.lunchDeductionEnabled;
     const pauseMinutesHandledSeparately = pauseClosed
-      ? (pausePolicy.breakDeductionEnabled ? Math.max(0, Number(attendance?.breakMinutes || 0) - Number(allowedBreakMinutes || 0)) : 0)
-        + (pausePolicy.lunchDeductionEnabled ? Math.max(0, Number(attendance?.lunchMinutes || 0) - Number(allowedLunchMinutes || 0)) : 0)
+      ? (breakDeductionEnabledForDay ? Math.max(0, Number(attendance?.breakMinutes || 0) - Number(allowedBreakMinutes || 0)) : 0)
+        + (lunchDeductionEnabledForDay ? Math.max(0, Number(attendance?.lunchMinutes || 0) - Number(allowedLunchMinutes || 0)) : 0)
       : 0;
     const shortfallMinutes = Math.max(0, rawShortfallMinutes - pauseMinutesHandledSeparately);
     const hoursShortfallDeduction = round2((shortfallMinutes / requiredProductiveMinutes) * Number(dailyRate || 0));
     const breakPause = calculatePauseDeduction({
-      enabled: pauseClosed && pausePolicy.breakDeductionEnabled,
+      enabled: pauseClosed && breakDeductionEnabledForDay,
       actualMinutes: attendance?.breakMinutes,
       allowedMinutes: allowedBreakMinutes,
       graceMinutes: pausePolicy.breakGraceMinutes,
       method: pausePolicy.breakDeductionMethod,
       fixedPerMinute: pausePolicy.breakFixedPerMinute,
       hourlyRate: pauseHourlyRate,
+      dailyRate,
     });
     const lunchPause = calculatePauseDeduction({
-      enabled: pauseClosed && pausePolicy.lunchDeductionEnabled,
+      enabled: pauseClosed && lunchDeductionEnabledForDay,
       actualMinutes: attendance?.lunchMinutes,
       allowedMinutes: allowedLunchMinutes,
       graceMinutes: pausePolicy.lunchGraceMinutes,
       method: pausePolicy.lunchDeductionMethod,
       fixedPerMinute: pausePolicy.lunchFixedPerMinute,
       hourlyRate: pauseHourlyRate,
+      dailyRate,
     });
     const pauseDeduction = applyPauseDailyCap({
       breakAmount: breakPause.amount,
@@ -210,6 +222,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       punchIn: attendance?.checkIn || null,
       punchOut: attendance?.checkOut || null,
       workingMinutes,
+      totalAttendanceMinutes: workingMinutes + Number(attendance?.breakMinutes || 0) + Number(attendance?.lunchMinutes || 0),
       requiredProductiveMinutes: adjustedRequiredProductiveMinutes,
       scheduledProductiveMinutes: requiredProductiveMinutes,
       approvedPermissionMinutes,
@@ -224,12 +237,18 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       breakDeduction: pauseDeduction.breakDeduction,
       lunchDeduction: pauseDeduction.lunchDeduction,
       pauseDeduction: pauseDeduction.pauseDeduction,
+      breakDeductionMethod: pausePolicy.breakDeductionMethod || "HOURLY_RATE",
+      lunchDeductionMethod: pausePolicy.lunchDeductionMethod || "HOURLY_RATE",
+      breakDeductionEnabled: Boolean(breakDeductionEnabledForDay),
+      lunchDeductionEnabled: Boolean(lunchDeductionEnabledForDay),
       overtimeMinutes,
       overtimePay,
       lateMinutes: Number(attendance?.lateMinutes || 0),
       perDaySalary: round2(dailyRate),
       lopDays,
       lopDeduction: round2(lopDeduction),
+      halfDayDeduction,
+      halfDaySalaryMode: category === "HALF_DAY" ? halfDaySalaryMode : null,
       lateDeductionDays,
       lateDeduction: round2(lateDeduction),
       earnedSalary: round2(Math.max(0, dailyRate - lopDeduction - lateDeduction - hoursShortfallDeduction - pauseDeduction.pauseDeduction + overtimePay)),
@@ -629,13 +648,14 @@ class PayrollService {
       maxLatesBeforeDeduction,
       lateDeductionPercent,
       pausePolicy: policy,
+      halfDaySalaryMode: policy.halfDaySalaryMode,
       allowedBreakMinutes: employee.shift?.breakIncluded === false ? 0 : Number(employee.shift?.breakMinutes || 0),
       allowedLunchMinutes: employee.shift?.lunchIncluded === false ? 0 : Number(employee.shift?.lunchMinutes || 0),
       pauseHourlyRate,
     });
 
     const holidayList = dailyPayroll
-      .filter((row) => row.status === "HOLIDAY")
+      .filter((row) => row.status === "HOLIDAY" || row.status === "WEEK_OFF")
       .map((row) => ({ date: row.date, name: row.holidayName || row.note }));
     const companyLeaveList = dailyPayroll
       .filter((row) => row.status === "COMPANY_LEAVE_PAID" || row.status === "COMPANY_LEAVE_UNPAID")
@@ -725,7 +745,7 @@ class PayrollService {
     });
 
     const unpaidLeaveDays = Math.max(0, dayCounts.unpaidLeaveDays);
-    const unpaidLeaveDeduction = money.multiply(dailyRate, unpaidLeaveDays);
+    const unpaidLeaveDeduction = money.round(dailyPayroll.reduce((sum, row) => sum + Number(row.lopDeduction || 0), 0));
     const lateCount = dayCounts.lateCount;
     const lateDeduction = money.round(dailyPayroll.reduce((sum, row) => sum + Number(row.lateDeduction || 0), 0));
     const hoursShortfallDeduction = money.round(dailyPayroll.reduce((sum, row) => sum + Number(row.hoursShortfallDeduction || 0), 0));
@@ -798,10 +818,14 @@ class PayrollService {
         // visible calendar count. This is display-only; LOP remains governed
         // by the existing paid/unpaid rules above.
         halfDays: dailyPayroll.filter((row) => ["HALF_DAY", "PAID_HALF_DAY_LEAVE", "UNPAID_HALF_DAY_LEAVE"].includes(row.status)).length,
+        halfDaySalaryMode: policy.halfDaySalaryMode,
+        halfDayDeduction: money.round(dailyPayroll.reduce((sum, row) => sum + Number(row.halfDayDeduction || 0), 0)),
         paidLeaveDays: dayCounts.paidLeaveDays,
         unpaidLeaveDays,
         lateCount,
-        holidayDays: dayCounts.holidayDays,
+        // The Holidays bucket includes explicit holidays and regular weekly-offs.
+        // Uploaded company leave remains in its own bucket below.
+        holidayDays: dayCounts.holidayDays + dayCounts.weekOffDays,
         holidayList,
         weekOffDays: dayCounts.weekOffDays,
         companyLeaveDays: dayCounts.companyLeaveDays,
@@ -814,6 +838,8 @@ class PayrollService {
         breakDeduction: breakDeduction,
         lunchDeduction: lunchDeduction,
         pauseDeduction: pauseDeduction,
+        breakDeductionMethod: policy.breakDeductionMethod,
+        lunchDeductionMethod: policy.lunchDeductionMethod,
         overtimeMultiplier,
         lateMinutes: dailyPayroll.reduce((sum, row) => sum + Number(row.lateMinutes || 0), 0),
         lopDeduction: unpaidLeaveDeduction,
@@ -1703,6 +1729,7 @@ class PayrollService {
         halfDays: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.filter((row) => ["HALF_DAY", "PAID_HALF_DAY_LEAVE", "UNPAID_HALF_DAY_LEAVE"].includes(row.status)).length : 0,
         paidLeaveDays: Number(payslip.paidLeaveDays),
         unpaidLeaveDays: Number(payslip.unpaidLeaveDays),
+        holidayDays: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.filter((row) => row.status === "HOLIDAY" || row.status === "WEEK_OFF").length : 0,
         lopDeduction: Number(payslip.unpaidLeaveDeduction || 0),
         hoursShortfallDeduction: Number(payslip.hoursShortfallDeduction || 0),
         shortfallMinutes: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.reduce((sum, row) => sum + Number(row.shortfallMinutes || 0), 0) : 0,
@@ -1716,6 +1743,10 @@ class PayrollService {
         breakDeduction: Number(payslip.breakDeduction || 0),
         lunchDeduction: Number(payslip.lunchDeduction || 0),
         pauseDeduction: Number(payslip.pauseDeduction || 0),
+        breakDeductionMethod: Array.isArray(payslip.dailyPayroll) ? (payslip.dailyPayroll.find((row) => row.breakDeductionMethod)?.breakDeductionMethod || "HOURLY_RATE") : "HOURLY_RATE",
+        lunchDeductionMethod: Array.isArray(payslip.dailyPayroll) ? (payslip.dailyPayroll.find((row) => row.lunchDeductionMethod)?.lunchDeductionMethod || "HOURLY_RATE") : "HOURLY_RATE",
+        halfDaySalaryMode: Array.isArray(payslip.dailyPayroll) ? (payslip.dailyPayroll.find((row) => row.halfDaySalaryMode)?.halfDaySalaryMode || "HALF_DAY_RATE") : "HALF_DAY_RATE",
+        halfDayDeduction: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll.reduce((sum, row) => sum + Number(row.halfDayDeduction || 0), 0) : 0,
         permissionDeduction: Number(payslip.permissionDeduction || 0),
       },
       shootSettlements: Array.isArray(payslip.shootSettlementBreakdown) ? payslip.shootSettlementBreakdown : [],

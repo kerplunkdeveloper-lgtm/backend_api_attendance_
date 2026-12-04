@@ -183,6 +183,33 @@ describe("company-wide leave", () => {
     assert.equal(result.companyLeaveDays, 2); // 3 and 4 Feb only
     assert.equal(result.unpaidLeaveDays, 4); // 1, 3, 5, 6 Feb
   });
+
+  it("keeps company leave separate when the calendar has a generic leave or holiday status", () => {
+    const result = classifyPayrollDays({
+      ...base,
+      holidayKeys: new Set(["2027-02-03"]),
+      attendanceStatusByKey: new Map([["2027-02-02", "ON_LEAVE"]]),
+      companyLeaveByKey: new Map([
+        ["2027-02-02", { isPaid: true }],
+        ["2027-02-03", { isPaid: false }],
+      ]),
+    });
+    assert.equal(result.companyLeaveDays, 2);
+    assert.equal(result.paidLeaveDays, 1);
+    assert.equal(result.unpaidLeaveDays, 5);
+    assert.equal(result.holidayDays, 0);
+  });
+
+  it("keeps uploaded company leave separate even when it falls on a weekly off", () => {
+    const result = classifyPayrollDays({
+      ...base,
+      attendanceStatusByKey: new Map(),
+      companyLeaveByKey: new Map([["2027-02-07", { isPaid: true }]]),
+    });
+    assert.equal(result.companyLeaveDays, 1);
+    assert.equal(result.weekOffDays, 0);
+    assert.equal(result.paidLeaveDays, 1);
+  });
 });
 
 describe("company leave map", () => {
