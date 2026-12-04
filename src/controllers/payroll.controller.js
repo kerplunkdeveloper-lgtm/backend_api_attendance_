@@ -338,6 +338,7 @@ class PayrollController {
         req.user.organizationId,
         req.params.id,
         req.user.id,
+        req.body?.overtimeHours,
         req.body?.overtimePay,
         req.body?.reason,
       );

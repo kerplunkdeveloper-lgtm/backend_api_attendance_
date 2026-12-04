@@ -143,3 +143,38 @@ test("does not apply today's pause setting to the previous month's last day", ()
   assert.equal(rows[1].breakDeduction, 31.25);
   assert.equal(rows[1].breakDeductionEnabled, true);
 });
+
+test("approved one-hour permission removes the one-hour shortfall from a 10-to-6 day", () => {
+  const row = payroll.buildDailyPayrollLedger({
+    period,
+    asOf: period.end,
+    workingDays: new Set([1]),
+    holidayKeys: new Set(),
+    attendanceByKey: new Map([["2027-02-01", {
+      status: "PRESENT",
+      workingMinutes: 420,
+      breakMinutes: 60,
+      checkIn: "2027-02-01T10:00:00.000Z",
+      checkOut: "2027-02-01T18:00:00.000Z",
+    }]]),
+    approvedOvertimeByKey: new Map(),
+    permissionMinutesByKey: new Map([["2027-02-01", 60]]),
+    unpaidLeaveKeys: new Set(),
+    companyLeaveByKey: new Map(),
+    todayKey: "2027-02-02",
+    dailyRate: 1000,
+    hourlyRate: 125,
+    requiredProductiveMinutes: 480,
+    overtimeMultiplier: 1.5,
+    lateComingRules: [],
+    maxLatesBeforeDeduction: 3,
+    lateDeductionPercent: 0.25,
+  })[0];
+
+  assert.equal(row.workingMinutes, 420);
+  assert.equal(row.approvedPermissionMinutes, 60);
+  assert.equal(row.requiredProductiveMinutes, 420);
+  assert.equal(row.shortfallMinutes, 0);
+  assert.equal(row.hoursShortfallDeduction, 0);
+  assert.equal(row.earnedSalary, 1000);
+});
