@@ -230,6 +230,7 @@ class AttendanceController {
         role: req.user.role,
         employeeId: req.query.employeeId,
         branchId: req.query.branchId,
+        departmentId: req.query.departmentId,
         from: req.query.from || req.query.date,
         to: req.query.to || req.query.date,
         status: req.query.status,
