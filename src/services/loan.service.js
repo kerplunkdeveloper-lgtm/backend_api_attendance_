@@ -68,12 +68,31 @@ async function list(organizationId, user) {
     where.employeeId = emp?.id || "__none__";
   } else if (user.role === "HR") {
     where.employee = { user: { is: { role: { in: ["EMPLOYEE", "FINANCE_PAYROLL_ADMIN"] } } } };
+  } else if (user.role === "FINANCE_PAYROLL_ADMIN") {
+    const ownEmployee = await prisma.employee.findFirst({ where: { organizationId, userId: user.id }, select: { id: true } });
+    where.OR = [
+      { employee: { user: { is: { role: "EMPLOYEE" } } } },
+      ...(ownEmployee ? [{ employeeId: ownEmployee.id }] : []),
+    ];
   } else {
     Object.assign(where, visibleToReviewer(user.role));
   }
   return prisma.loanAdvance.findMany({
     where,
-    include: { employee: { select: { firstName: true, lastName: true, employeeCode: true } } },
+    include: {
+      employee: {
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          employeeCode: true,
+          branchId: true,
+          departmentId: true,
+          branch: { select: { id: true, name: true } },
+          department: { select: { id: true, name: true } },
+        },
+      },
+    },
     orderBy: { createdAt: "desc" },
   });
 }

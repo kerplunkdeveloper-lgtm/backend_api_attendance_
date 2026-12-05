@@ -24,7 +24,12 @@ async function createJob({ organizationId, userId, type, payload }) {
 async function executeJob(job) {
   if (job.type === "PAYROLL_GENERATE") {
     const payrollService = require("./payroll.service");
-    return payrollService.generateOrganizationPayslips(job.organizationId, job.payload.month, job.payload.year);
+    return payrollService.generateOrganizationPayslips(
+      job.organizationId,
+      job.payload.month,
+      job.payload.year,
+      (progress) => prisma.asyncJob.update({ where: { id: job.id }, data: { progress } }).catch(() => null),
+    );
   }
   if (job.type === "REPORT_DAILY") {
     const reportService = require("./report.service");
@@ -45,7 +50,20 @@ async function runJob(id) {
   await prisma.asyncJob.update({ where: { id }, data: { status: "RUNNING", progress: 10, startedAt: new Date(), error: null } });
   try {
     const result = await executeJob(job);
-    return prisma.asyncJob.update({ where: { id }, data: { status: "COMPLETED", progress: 100, result: jsonSafe(result), completedAt: new Date() } });
+    // Payroll already persists each payslip in its own table. Do not serialize
+    // the full payslip collection (including daily payroll rows) into the job
+    // record again; that makes completion slower and creates a large duplicate
+    // JSON blob that the UI never reads.
+    const storedResult = job.type === "PAYROLL_GENERATE"
+      ? {
+        month: result?.month,
+        year: result?.year,
+        totalGenerated: result?.totalGenerated || 0,
+        totalSkipped: result?.totalSkipped || 0,
+        skipped: result?.skipped || [],
+      }
+      : jsonSafe(result);
+    return prisma.asyncJob.update({ where: { id }, data: { status: "COMPLETED", progress: 100, result: storedResult, completedAt: new Date() } });
   } catch (error) {
     return prisma.asyncJob.update({ where: { id }, data: { status: "FAILED", progress: 100, error: String(error?.message || "Job failed").slice(0, 1000), completedAt: new Date() } });
   }

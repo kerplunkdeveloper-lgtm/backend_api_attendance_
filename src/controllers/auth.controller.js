@@ -98,6 +98,7 @@ const loginErrorResponse = (error) => {
       code: error.code || (error.statusCode === 401 ? "INVALID_CREDENTIALS" : "AUTH_FAILED"),
       message: error.message,
       retryAfterSeconds: error.retryAfterSeconds,
+      workspaces: error.workspaces,
     };
   }
   if (isInfrastructureError(error)) {
@@ -238,7 +239,7 @@ const loginWithGoogle = async (req, res) => {
 
 const login = async (req, res) => {
   try {
-    const { email, password, client, employeeCode, phone } = req.body;
+    const { email, password, client, employeeCode, phone, organizationId } = req.body;
     const clientPlatform = client || req.headers["x-client-platform"] || null;
 
     if ((!email && !employeeCode && !phone) || !password) {
@@ -254,6 +255,7 @@ const login = async (req, res) => {
       clientPlatform,
       employeeCode,
       phone,
+      organizationId,
     );
     if (result.twoFactorRequired) {
       return res.status(200).json({
@@ -284,6 +286,7 @@ const login = async (req, res) => {
       success: false,
       code: response.code,
       message: response.message,
+      ...(response.workspaces ? { workspaces: response.workspaces } : {}),
       ...(response.retryAfterSeconds ? { retryAfterSeconds: response.retryAfterSeconds } : {}),
     });
   }

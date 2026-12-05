@@ -70,6 +70,52 @@ describe("auth", () => {
     ]);
   });
 
+  it("returns workspace choices when the same credentials match multiple workspaces", async () => {
+    const password = "Password123";
+    prisma.user.findMany = async () => [
+      {
+        id: "multi-1",
+        passwordHash: await bcrypt.hash(password, 4),
+        organizationId: "org-one",
+        organization: { id: "org-one", name: "One Workspace" },
+        employee: null,
+      },
+      {
+        id: "multi-2",
+        passwordHash: await bcrypt.hash(password, 4),
+        organizationId: "org-two",
+        organization: { id: "org-two", name: "Two Workspace" },
+        employee: null,
+      },
+    ];
+
+    await assert.rejects(
+      () => authService.login("same@example.com", password),
+      (error) => {
+        assert.equal(error.code, "MULTIPLE_WORKSPACES");
+        assert.deepEqual(error.workspaces, [
+          { id: "org-one", name: "One Workspace" },
+          { id: "org-two", name: "Two Workspace" },
+        ]);
+        return true;
+      },
+    );
+  });
+
+  it("scopes a selected workspace before checking the credentials", async () => {
+    let query;
+    prisma.user.findMany = async (input) => {
+      query = input;
+      return [];
+    };
+
+    await assert.rejects(
+      () => authService.login("same@example.com", "wrong-password", null, null, null, "org-two"),
+      /Invalid email or password/,
+    );
+    assert.equal(query.where.organizationId, "org-two");
+  });
+
   it("allows employees to sign in through the web attendance portal", async () => {
     const password = "Password123";
     prisma.user.findMany = async () => [{

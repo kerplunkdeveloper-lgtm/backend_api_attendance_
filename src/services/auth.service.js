@@ -449,7 +449,7 @@ const resendVerificationCode = async (email) => {
   return { success: true, message: genericMessage };
 };
 
-const login = async (email, password, client = null, employeeCode = null, phone = null) => {
+const login = async (email, password, client = null, employeeCode = null, phone = null, organizationId = null) => {
   // Mobile clients may send employeeCode when the identifier has no '@'.
   const identifier = email ? String(email).trim() : "";
   const cleanEmail = identifier.includes("@") ? identifier.toLowerCase() : "";
@@ -471,15 +471,18 @@ const login = async (email, password, client = null, employeeCode = null, phone 
     },
   };
 
+  const identityWhere = cleanEmail
+    ? emailIdentityWhere(cleanEmail)
+    : cleanPhone
+      ? phoneIdentityWhere(cleanPhone)
+      : cleanCode
+        ? { employee: { employeeCode: { equals: cleanCode, mode: "insensitive" }, deletedAt: null } }
+        : { id: "__never__" };
+  if (organizationId) identityWhere.organizationId = organizationId;
+
   const candidates = await prisma.user.findMany({
     omit: WITH_SECRETS,
-    where: cleanEmail
-      ? emailIdentityWhere(cleanEmail)
-      : cleanPhone
-        ? phoneIdentityWhere(cleanPhone)
-        : cleanCode
-        ? { employee: { employeeCode: { equals: cleanCode, mode: "insensitive" }, deletedAt: null } }
-        : { id: "__never__" },
+    where: identityWhere,
     include: loginInclude,
   });
 
@@ -498,9 +501,16 @@ const login = async (email, password, client = null, employeeCode = null, phone 
   }
   if (matches.length > 1) {
     const error = new Error(
-      "This login matches more than one workspace. Sign in with your employee code, or ask your administrator for the correct workspace."
+      "This login matches more than one workspace. Select the workspace you want to open."
     );
     error.statusCode = 409;
+    error.code = "MULTIPLE_WORKSPACES";
+    error.workspaces = matches
+      .map((candidate) => ({
+        id: candidate.organizationId,
+        name: candidate.organization?.name || "Workspace",
+      }))
+      .filter((workspace, index, all) => all.findIndex((item) => item.id === workspace.id) === index);
     throw error;
   }
 
