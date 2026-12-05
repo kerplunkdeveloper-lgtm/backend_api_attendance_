@@ -111,7 +111,7 @@ class NotificationService {
    *
    * @returns {Promise<number>} how many people were notified
    */
-  async notifyReviewersOfRequest({ organizationId, employeeId, title, summary, type = "APPROVAL" }) {
+  async notifyReviewersOfRequest({ organizationId, employeeId, title, summary, type = "APPROVAL", reviewerRoles }) {
     try {
       const employee = await prisma.employee.findFirst({
         where: { id: employeeId, organizationId },
@@ -119,7 +119,7 @@ class NotificationService {
       });
       if (!employee) return 0;
 
-      const roles = requiresAdminReview(employee.user?.role) ? ADMIN_ROLES : [...ADMIN_ROLES, "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
+      const roles = reviewerRoles || (requiresAdminReview(employee.user?.role) ? ADMIN_ROLES : [...ADMIN_ROLES, "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"]);
       const where = { organizationId, isActive: true, role: { in: roles } };
       if (employee.userId) where.id = { not: employee.userId };
       const reviewers = await prisma.user.findMany({ where, select: { id: true }, take: 200 });
