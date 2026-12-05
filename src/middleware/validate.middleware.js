@@ -116,6 +116,7 @@ const schemas = {
         .optional(),
       employeeCode: z.string().trim().min(1).max(40).optional(),
       phone: z.string().trim().min(7).max(20).regex(/^\+?[\d\s()\-]+$/).optional(),
+      organizationId: UUID.optional(),
       password: z.string().min(1).max(128),
       client: z.enum(["web", "mobile"]).optional(),
     })

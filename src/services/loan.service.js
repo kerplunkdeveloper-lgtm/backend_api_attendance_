@@ -56,6 +56,7 @@ async function apply(organizationId, user, payload) {
     title: "New loan or advance request",
     summary: `requested a ${request.type === "LOAN" ? "loan" : "salary advance"} of ₹${Number(request.amount).toLocaleString("en-IN")}. Open Loans & advances to review it.`,
     type: "APPROVAL",
+    reviewerRoles: ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"],
   });
   return request;
 }
@@ -65,12 +66,33 @@ async function list(organizationId, user) {
   if (user.role === "EMPLOYEE") {
     const emp = await prisma.employee.findFirst({ where: { organizationId, userId: user.id } });
     where.employeeId = emp?.id || "__none__";
+  } else if (user.role === "HR") {
+    where.employee = { user: { is: { role: { in: ["EMPLOYEE", "FINANCE_PAYROLL_ADMIN"] } } } };
+  } else if (user.role === "FINANCE_PAYROLL_ADMIN") {
+    const ownEmployee = await prisma.employee.findFirst({ where: { organizationId, userId: user.id }, select: { id: true } });
+    where.OR = [
+      { employee: { user: { is: { role: "EMPLOYEE" } } } },
+      ...(ownEmployee ? [{ employeeId: ownEmployee.id }] : []),
+    ];
   } else {
     Object.assign(where, visibleToReviewer(user.role));
   }
   return prisma.loanAdvance.findMany({
     where,
-    include: { employee: { select: { firstName: true, lastName: true, employeeCode: true } } },
+    include: {
+      employee: {
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          employeeCode: true,
+          branchId: true,
+          departmentId: true,
+          branch: { select: { id: true, name: true } },
+          department: { select: { id: true, name: true } },
+        },
+      },
+    },
     orderBy: { createdAt: "desc" },
   });
 }
@@ -92,7 +114,8 @@ async function review(organizationId, id, payload, reviewerUserId, reviewerRole 
     throw err;
   }
   // Same two-level chain as leave, expenses and overtime: HR and admin requests need an admin.
-  if (status !== "CLOSED") assertCanReview(existing.employee?.user?.role, reviewerRole);
+  const hrCanReviewFinanceRequest = reviewerRole === "HR" && existing.employee?.user?.role === "FINANCE_PAYROLL_ADMIN";
+  if (status !== "CLOSED" && !hrCanReviewFinanceRequest) assertCanReview(existing.employee?.user?.role, reviewerRole);
   if (status === "CLOSED" && existing.status !== "APPROVED") {
     const err = new Error("Only an approved loan can be closed");
     err.statusCode = 400;

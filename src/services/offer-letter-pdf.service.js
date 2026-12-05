@@ -30,7 +30,41 @@ const fetchLogo = async (logoUrl) => {
   }
 };
 
-const fieldValue = (key, offer, companyName) => interpolateTemplate(`{{${key}}}`, offer, companyName);
+const fieldValue = (key, offer, companyName) => {
+  // PDF editors commonly produce field names such as candidate_name or
+  // joining-date instead of the placeholder names used by the offer editor.
+  // Resolve those names before interpolation so a custom PDF is not sent as
+  // an otherwise empty background template.
+  const normalized = String(key || "")
+    .replace(/^\{\{|\}\}$/g, "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toLowerCase();
+  const aliases = {
+    name: "candidateName",
+    fullname: "candidateName",
+    candidatename: "candidateName",
+    employeename: "candidateName",
+    employeecode: "employeeCode",
+    jobtitle: "designation",
+    position: "designation",
+    role: "designation",
+    designation: "designation",
+    dept: "department",
+    department: "department",
+    joiningdate: "joiningDate",
+    dateofjoining: "joiningDate",
+    startdate: "joiningDate",
+    annualctc: "annualCtc",
+    annualsalary: "annualCtc",
+    ctc: "annualCtc",
+    monthlyctc: "monthlyCtc",
+    monthlysalary: "monthlyCtc",
+    salary: "monthlyCtc",
+    company: "companyName",
+    companyname: "companyName",
+  };
+  return interpolateTemplate(`{{${aliases[normalized] || key}}}`, offer, companyName);
+};
 const pdfColor = (value) => {
   const hex = String(value || "#111827").replace("#", "");
   return rgb(parseInt(hex.slice(0, 2), 16) / 255, parseInt(hex.slice(2, 4), 16) / 255, parseInt(hex.slice(4, 6), 16) / 255);
@@ -70,6 +104,9 @@ const generateFromUploadedTemplate = async ({ offer, companyName, template }) =>
       page.drawText(value, { x: Number(field.x || 0), y: page.getHeight() - Number(field.y || 0) - size, size, font, color: pdfColor(field.color), maxWidth: Number(field.maxWidth || undefined) || undefined });
     }
   }
+  // pdf-lib does not reliably create visible appearances for newly assigned
+  // form values until the appearances are regenerated explicitly.
+  form.updateFieldAppearances(font);
   return Buffer.from(await document.save());
 };
 

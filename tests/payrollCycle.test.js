@@ -11,6 +11,7 @@ const {
   normalizePermissionHours,
   toIsoKey,
 } = require("../src/utils/payrollCycle");
+const payrollService = require("../src/services/payroll.service");
 
 const range = (period) => [toIsoKey(period.start), toIsoKey(period.end), period.days];
 
@@ -39,6 +40,26 @@ describe("payroll period", () => {
   it("clamps day 31 to the end of short months when used as a start day", () => {
     assert.deepEqual(range(getPayrollPeriod(2, 2027, 1, 31)), ["2027-02-01", "2027-02-28", 28]);
     assert.deepEqual(range(getPayrollPeriod(3, 2027, 31, 30)), ["2027-02-28", "2027-03-29", 30]);
+  });
+});
+
+describe("joining-date payroll eligibility", () => {
+  it("excludes an employee who joined after the selected payroll period", () => {
+    const period = getPayrollPeriod(11, 2026, 1, 31);
+    assert.equal(payrollService.periodFromJoiningDate(period, "2026-12-05"), null);
+  });
+
+  it("starts a joining-month payroll at the employee's joining date", () => {
+    const period = getPayrollPeriod(12, 2026, 1, 31);
+    const effective = payrollService.periodFromJoiningDate(period, "2026-12-05");
+    assert.equal(toIsoKey(effective.start), "2026-12-05");
+    assert.equal(toIsoKey(effective.end), "2026-12-31");
+    assert.equal(effective.days, 27);
+  });
+
+  it("includes legacy employees with no joining date", () => {
+    const period = getPayrollPeriod(11, 2026, 1, 31);
+    assert.equal(payrollService.periodFromJoiningDate(period, null), period);
   });
 });
 

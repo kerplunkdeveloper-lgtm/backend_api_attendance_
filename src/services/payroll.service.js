@@ -70,6 +70,41 @@ const STATUS_TRANSITIONS = {
 /** Normalise a Date to a YYYY-MM-DD key for set membership tests. */
 const toDateKey = (date) => new Date(date).toISOString().slice(0, 10);
 
+/**
+ * Payroll must never create an earning or loss-of-pay day before the employee
+ * actually joined. A null joining date is retained for legacy employees whose
+ * profile predates the joining-date field.
+ */
+const periodFromJoiningDate = (period, dateOfJoining) => {
+  if (!dateOfJoining) return period;
+
+  const joining = new Date(dateOfJoining);
+  const joiningDay = Date.UTC(
+    joining.getUTCFullYear(),
+    joining.getUTCMonth(),
+    joining.getUTCDate(),
+  );
+
+  if (joiningDay > period.end.getTime()) return null;
+  if (joiningDay <= period.start.getTime()) return period;
+
+  const start = new Date(joiningDay);
+  return {
+    ...period,
+    start,
+    days: Math.round((period.end.getTime() - joiningDay) / 86400000) + 1,
+  };
+};
+
+const payrollEmployeeWhere = (organizationId, period) => ({
+  organizationId,
+  status: { in: WORKING_STATUSES },
+  OR: [
+    { dateOfJoining: null },
+    { dateOfJoining: { lte: period.end } },
+  ],
+});
+
 const productiveMinutesForShift = (shift) => {
   if (!shift) return 480;
   const configuredTotal = Number(shift.totalWorkingMinutes);
@@ -474,14 +509,22 @@ class PayrollService {
    * or the calendar month). Loss-of-pay days, late marks, and permission hours beyond the
    * allowance are deducted at the org's day basis (actual days, fixed 30, or working days).
    */
-  async calculateEmployeePayroll(organizationId, employeeId, month, year) {
+  async _getCalculationContext(organizationId) {
+    const [policy, lateComingRules, todayDate] = await Promise.all([
+      policyService.getPolicy(organizationId),
+      policyService.listLateComingRules(organizationId),
+      getOrgDateOnly(organizationId),
+    ]);
+    return { policy, lateComingRules, todayDate };
+  }
+
+  async calculateEmployeePayroll(organizationId, employeeId, month, year, context = null) {
     const m = parseInt(month);
     const y = parseInt(year);
 
-    const policy = await policyService.getPolicy(organizationId);
-    const lateComingRules = await policyService.listLateComingRules(organizationId);
+    const calculationContext = context || await this._getCalculationContext(organizationId);
+    const { policy, lateComingRules, todayDate } = calculationContext;
     const period = getPayrollPeriod(m, y, policy.payrollCycleStartDay, policy.payrollCycleEndDay);
-    const basisDays = resolveDayBasis(policy.payrollDayBasis, period, policy.workingDaysPerMonth);
     const maxLatesBeforeDeduction = policy.maxLatesBeforeDeduction;
     const lateDeductionPercent = policy.lateDeductionPercent;
 
@@ -509,15 +552,30 @@ class PayrollService {
       throw error;
     }
 
+    const payrollPeriod = periodFromJoiningDate(period, employee.dateOfJoining);
+    if (!payrollPeriod) {
+      const error = new Error(
+        `${employee.firstName} (${employee.employeeCode}) joined after the selected payroll period and is not eligible for ${m}/${y}.`,
+      );
+      error.statusCode = 422;
+      throw error;
+    }
+
+    const effectiveBasisDays = resolveDayBasis(policy.payrollDayBasis, payrollPeriod, policy.workingDaysPerMonth);
+
     const salary = employee.salaryStructure;
 
     const annualCtc = salary.annualCtc ? Number(salary.annualCtc) : null;
     const monthlyCtc = salary.monthlyCtc ? Number(salary.monthlyCtc) : null;
-    const baseSalary = Number(salary.baseSalary);
-    const hra = Number(salary.hra);
-    const transport = Number(salary.transport);
-    const special = Number(salary.special);
-    const otherAllowance = Number(salary.otherAllowance || 0);
+    const joiningProration = payrollPeriod.start.getTime() > period.start.getTime()
+      ? payrollPeriod.days / period.days
+      : 1;
+    const prorate = (value) => money.multiply(Number(value || 0), joiningProration);
+    const baseSalary = prorate(salary.baseSalary);
+    const hra = prorate(salary.hra);
+    const transport = prorate(salary.transport);
+    const special = prorate(salary.special);
+    const otherAllowance = prorate(salary.otherAllowance);
     const allowancesTotal = money.sum(hra, transport, special, otherAllowance);
     const pauseSalaryBasisAmount = policy.pauseDeductionSalaryBasis === "MONTHLY_CTC"
       ? (monthlyCtc || (annualCtc ? annualCtc / 12 : baseSalary))
@@ -529,11 +587,10 @@ class PayrollService {
     const professionalTax = Number(salary.professionalTax || 0);
     const overtimeMultiplier = Number(salary.overtimeRate) || 1.5;
 
-    const dailyRate = money.divide(baseSalary, basisDays);
+    const dailyRate = money.divide(baseSalary, effectiveBasisDays);
     const hourlyRate = money.divide(dailyRate, 8);
-    const pauseHourlyRate = money.divide(money.divide(pauseSalaryBasisAmount, basisDays), 8);
+    const pauseHourlyRate = money.divide(money.divide(pauseSalaryBasisAmount, effectiveBasisDays), 8);
 
-    const todayDate = await getOrgDateOnly(organizationId);
     const todayKey = toIsoKey(todayDate);
 
     // Attendance rows for the cycle, and the per-day status they record
@@ -541,7 +598,7 @@ class PayrollService {
       where: {
         employeeId,
         organizationId,
-        date: { gte: period.start, lte: period.end },
+        date: { gte: payrollPeriod.start, lte: payrollPeriod.end },
       },
     });
     const attendanceStatusByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att.status]));
@@ -557,7 +614,7 @@ class PayrollService {
         status: "APPROVED",
         otCheckIn: { not: null },
         otCheckOut: { not: null },
-        attendance: { date: { gte: period.start, lte: period.end } },
+        attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
       },
       select: { approvedMinutes: true, requestedMinutes: true, attendance: { select: { date: true } } },
     });
@@ -570,14 +627,14 @@ class PayrollService {
     // An ON_LEAVE attendance row does not say whether the leave was paid — that
     // lives on LeaveType.isPaid. Without this lookup, loss-of-pay leave would be
     // counted as paid leave and the employee would be paid in full.
-    const unpaidLeaveKeys = await this._getUnpaidLeaveDates(organizationId, employeeId, period.start, period.end);
-    const halfDayLeaveByKey = await this._getHalfDayLeaveDays(organizationId, employeeId, period.start, period.end);
+    const unpaidLeaveKeys = await this._getUnpaidLeaveDates(organizationId, employeeId, payrollPeriod.start, payrollPeriod.end);
+    const halfDayLeaveByKey = await this._getHalfDayLeaveDays(organizationId, employeeId, payrollPeriod.start, payrollPeriod.end);
 
     // Company-wide holidays plus holidays for this employee's branch
     const holidays = await prisma.holiday.findMany({
       where: {
         organizationId,
-        date: { gte: period.start, lte: period.end },
+        date: { gte: payrollPeriod.start, lte: payrollPeriod.end },
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
       select: { date: true, name: true, type: true },
@@ -589,21 +646,21 @@ class PayrollService {
     const companyLeaves = await prisma.companyLeave.findMany({
       where: {
         organizationId,
-        startDate: { lte: period.end },
-        endDate: { gte: period.start },
+        startDate: { lte: payrollPeriod.end },
+        endDate: { gte: payrollPeriod.start },
         OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])],
       },
       select: { startDate: true, endDate: true, title: true, reason: true, isPaid: true },
     });
-    const companyLeaveByKey = buildCompanyLeaveMap(companyLeaves, period);
+    const companyLeaveByKey = buildCompanyLeaveMap(companyLeaves, payrollPeriod);
 
     // Keep the approved permission minutes per day so authorised time away is
     // removed from that day's productive-hours target.
     const approvedPermissions = await safeOptionalFindMany(prisma.permissionRequest, {
-        where: { organizationId, employeeId, status: "APPROVED", date: { gte: period.start, lte: period.end } },
+        where: { organizationId, employeeId, status: "APPROVED", date: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
         select: { date: true, hours: true, startTime: true, endTime: true, startedAt: true, endedAt: true },
       }, {
-        where: { organizationId, employeeId, status: "APPROVED", date: { gte: period.start, lte: period.end } },
+        where: { organizationId, employeeId, status: "APPROVED", date: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
         select: { date: true, hours: true, startTime: true, endTime: true },
       });
     const permissionMinutesByKey = new Map();
@@ -618,7 +675,7 @@ class PayrollService {
     });
 
     const dayCounts = classifyPayrollDays({
-      period,
+      period: payrollPeriod,
       asOf: todayDate,
       workingDays: parseWorkingDays(employee.shift?.workingDays),
       holidayKeys,
@@ -630,7 +687,7 @@ class PayrollService {
     });
 
     const dailyPayroll = buildDailyPayrollLedger({
-      period,
+      period: payrollPeriod,
       asOf: todayDate,
       workingDays: parseWorkingDays(employee.shift?.workingDays),
       holidayKeys,
@@ -686,7 +743,7 @@ class PayrollService {
           // must not create overtime pay when punch-out was forgotten.
           otCheckIn: { not: null },
           otCheckOut: { not: null },
-          attendance: { date: { gte: period.start, lte: period.end }, },
+          attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end }, },
         },
         select: { approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
       });
@@ -701,7 +758,7 @@ class PayrollService {
     let approvedShootSettlements = [];
     try {
       approvedShootSettlements = await prisma.shootSettlement.findMany({
-        where: { organizationId, employeeId, status: "APPROVED", payrollStatus: "READY", shootDate: { gte: period.start, lte: period.end } },
+        where: { organizationId, employeeId, status: "APPROVED", payrollStatus: "READY", shootDate: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
         select: { id: true, approvedShootMinutes: true, approvedShootOtMinutes: true, approvedTravelOtMinutes: true, approvedTravelOtAmount: true, approvedAllowanceAmount: true, approvedExpenseAmount: true, shootDate: true, shootRequest: { select: { shootName: true, location: true } } },
       });
     } catch (error) {
@@ -806,14 +863,14 @@ class PayrollService {
       period: {
         month: m,
         year: y,
-        start: toIsoKey(period.start),
-        end: toIsoKey(period.end),
-        days: period.days,
-        daysInMonth: period.days,
-        workingDays: basisDays,
+        start: toIsoKey(payrollPeriod.start),
+        end: toIsoKey(payrollPeriod.end),
+        days: payrollPeriod.days,
+        daysInMonth: payrollPeriod.days,
+        workingDays: effectiveBasisDays,
         dayBasis: policy.payrollDayBasis,
         // True while the cycle is still running: the figures are a preview, not a payroll run.
-        provisional: todayDate.getTime() <= period.end.getTime(),
+        provisional: todayDate.getTime() <= payrollPeriod.end.getTime(),
       },
       attendanceSummary: {
         presentDays: dayCounts.presentDays,
@@ -919,7 +976,6 @@ class PayrollService {
    */
   async getPayrollCycle(organizationId, month, year) {
     const policy = await policyService.getPolicy(organizationId);
-    const lateComingRules = await policyService.listLateComingRules(organizationId);
     const period = getPayrollPeriod(month, year, policy.payrollCycleStartDay, policy.payrollCycleEndDay);
     const today = await getOrgDateOnly(organizationId);
     return {
@@ -940,8 +996,11 @@ class PayrollService {
    * Preview every active employee who has a salary structure.
    */
   async calculateOrganizationPayroll(organizationId, month, year) {
+    const calculationContext = await this._getCalculationContext(organizationId);
+    const { policy } = calculationContext;
+    const period = getPayrollPeriod(month, year, policy.payrollCycleStartDay, policy.payrollCycleEndDay);
     const employees = await prisma.employee.findMany({
-      where: { organizationId, status: { in: WORKING_STATUSES } },
+      where: payrollEmployeeWhere(organizationId, period),
       select: {
         id: true,
         employeeCode: true,
@@ -973,7 +1032,7 @@ class PayrollService {
     for (let index = 0; index < configured.length; index += batchSize) {
       const batch = configured.slice(index, index + batchSize);
       const results = await Promise.allSettled(
-        batch.map((employee) => this.calculateEmployeePayroll(organizationId, employee.id, month, year)),
+        batch.map((employee) => this.calculateEmployeePayroll(organizationId, employee.id, month, year, calculationContext)),
       );
       results.forEach((result, resultIndex) => {
         const employee = batch[resultIndex];
@@ -995,7 +1054,7 @@ class PayrollService {
   /**
    * 4. Generate payslips for the entire organization for a month/year
    */
-  async generateOrganizationPayslips(organizationId, month, year) {
+  async generateOrganizationPayslips(organizationId, month, year, onProgress = null) {
     const m = parseInt(month);
     const y = parseInt(year);
 
@@ -1019,17 +1078,21 @@ class PayrollService {
     }
 
     // A cycle is generated only after its last day has ended, so the figures are final.
-    const cycle = await this.getPayrollCycle(organizationId, m, y);
-    if (!cycle.canGenerate) {
+    // Reuse the calculation context below instead of querying policy and the
+    // organization date once for the guard and again for every employee.
+    const calculationContext = await this._getCalculationContext(organizationId);
+    const { policy, todayDate } = calculationContext;
+    const period = getPayrollPeriod(m, y, policy.payrollCycleStartDay, policy.payrollCycleEndDay);
+    if (todayDate.getTime() <= period.end.getTime()) {
       const err = new Error(
-        `Payroll for ${m}/${y} covers ${cycle.start} to ${cycle.end}. Generate it after ${cycle.end} ends; the preview is available now.`
+        `Payroll for ${m}/${y} covers ${toIsoKey(period.start)} to ${toIsoKey(period.end)}. Generate it after ${toIsoKey(period.end)} ends; the preview is available now.`
       );
       err.statusCode = 422;
       throw err;
     }
 
     const employees = await prisma.employee.findMany({
-      where: { organizationId, status: { in: WORKING_STATUSES } },
+      where: payrollEmployeeWhere(organizationId, period),
     });
 
     const generated = [];
@@ -1059,17 +1122,40 @@ class PayrollService {
         }),
       ]);
     }
-    for (const emp of employees) {
-      let payroll;
-      try {
-        payroll = await this.calculateEmployeePayroll(organizationId, emp.id, m, y);
-      } catch (err) {
-        // One employee with bad data must not abort the whole run.
-        skipped.push({
-          employeeId: emp.id,
-          employeeCode: emp.employeeCode,
-          reason: err.message,
-        });
+    // Calculation is read-heavy and independent per employee. Calculate in
+    // bounded batches, then persist payslips sequentially so expense, OT,
+    // settlement and loan ledger updates remain ordered and safe.
+    const calculatedPayrolls = new Map();
+    const calculationBatchSize = 6;
+    for (let index = 0; index < employees.length; index += calculationBatchSize) {
+      const batch = employees.slice(index, index + calculationBatchSize);
+      const results = await Promise.allSettled(
+        batch.map((employee) => this.calculateEmployeePayroll(organizationId, employee.id, m, y, calculationContext)),
+      );
+      results.forEach((result, resultIndex) => {
+        const employee = batch[resultIndex];
+        if (result.status === "fulfilled") {
+          calculatedPayrolls.set(employee.id, result.value);
+        } else {
+          skipped.push({
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            reason: result.reason?.message || "Payroll calculation failed",
+          });
+        }
+      });
+      if (onProgress && employees.length > 0) {
+        await onProgress(Math.min(70, Math.round(((index + batch.length) / employees.length) * 70)));
+      }
+    }
+
+    for (let index = 0; index < employees.length; index += 1) {
+      const emp = employees[index];
+      const payroll = calculatedPayrolls.get(emp.id);
+      if (!payroll) {
+        if (onProgress && employees.length > 0) {
+          await onProgress(70 + Math.round(((index + 1) / employees.length) * 30));
+        }
         continue;
       }
 
@@ -1177,6 +1263,9 @@ class PayrollService {
       });
 
       generated.push(payslip);
+      if (onProgress && employees.length > 0) {
+        await onProgress(70 + Math.round(((index + 1) / employees.length) * 30));
+      }
     }
 
     return {
@@ -1195,6 +1284,7 @@ class PayrollService {
   async getPayslips(organizationId, query = {}) {
     const { month, year, employeeId, branchId, status } = query;
     const where = { organizationId };
+    const policy = await policyService.getPolicy(organizationId);
 
     if (month) where.month = parseInt(month);
     if (year) where.year = parseInt(year);
@@ -1203,7 +1293,7 @@ class PayrollService {
     if (query.departmentId && query.departmentId !== "ALL") where.employee = { ...(where.employee || {}), departmentId: query.departmentId };
     if (status && status !== "ALL") where.status = status;
 
-    return await prisma.payslip.findMany({
+    const rows = await prisma.payslip.findMany({
       where,
       include: {
         employee: {
@@ -1214,6 +1304,7 @@ class PayrollService {
             firstName: true,
             lastName: true,
             employeeCode: true,
+            dateOfJoining: true,
             department: { select: { id: true, name: true } },
             branch: { select: { id: true, name: true } },
           },
@@ -1230,6 +1321,20 @@ class PayrollService {
         },
       },
       orderBy: [{ year: "desc" }, { month: "desc" }],
+    });
+
+    // Hide any legacy payslip that was created before the joining-date guard
+    // was introduced. This keeps payroll screens and exports correct while
+    // preserving the database record for an auditable correction workflow.
+    return rows.filter((payslip) => {
+      if (!payslip.employee?.dateOfJoining) return true;
+      const periodEnd = payslip.periodEnd || getPayrollPeriod(
+        payslip.month,
+        payslip.year,
+        policy.payrollCycleStartDay,
+        policy.payrollCycleEndDay,
+      ).end;
+      return new Date(payslip.employee.dateOfJoining).getTime() <= new Date(periodEnd).getTime();
     });
   }
 
@@ -2133,3 +2238,5 @@ class PayrollService {
 module.exports = new PayrollService();
 module.exports.buildDailyPayrollLedger = buildDailyPayrollLedger;
 module.exports.productiveMinutesForShift = productiveMinutesForShift;
+module.exports.periodFromJoiningDate = periodFromJoiningDate;
+module.exports.payrollEmployeeWhere = payrollEmployeeWhere;
