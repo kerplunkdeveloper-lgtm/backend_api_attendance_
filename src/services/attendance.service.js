@@ -2408,7 +2408,7 @@ const getBranchSummary = async (organizationId) => {
   return { success: true, date: date.toISOString().split("T")[0], timezone, branches: list, totals };
 };
 
-const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, branchId, from, to, status, page = 1, limit = 20 }) => {
+const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, branchId, departmentId, from, to, status, page = 1, limit = 20 }) => {
   const where = { organizationId, employee: { user: workforceUserFilter } };
   const teamRoles = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
   const canSeeTeam = teamRoles.includes(role);
@@ -2427,6 +2427,10 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   // even when a punch was matched to a different branch geofence.
   if (canSeeTeam && branchId && branchId !== "ALL") {
     where.employee = { ...where.employee, branchId: String(branchId) };
+  }
+
+  if (canSeeTeam && departmentId && departmentId !== "ALL") {
+    where.employee = { ...where.employee, departmentId: String(departmentId) };
   }
 
   if (from || to) {

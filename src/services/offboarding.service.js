@@ -494,20 +494,23 @@ class OffboardingService {
    * 3. Get Exit Pipeline List
    */
   async getExitList(organizationId, filters = {}) {
-    const { status, search } = filters;
+    const { status, search, branchId } = filters;
     const where = { organizationId };
 
     if (status && status !== "ALL") {
       where.status = status;
     }
 
-    if (search) {
+    if (search || branchId) {
       where.employee = {
-        OR: [
-          { firstName: { contains: search, mode: "insensitive" } },
-          { lastName: { contains: search, mode: "insensitive" } },
-          { employeeCode: { contains: search, mode: "insensitive" } },
-        ],
+        ...(search ? {
+          OR: [
+            { firstName: { contains: search, mode: "insensitive" } },
+            { lastName: { contains: search, mode: "insensitive" } },
+            { employeeCode: { contains: search, mode: "insensitive" } },
+          ],
+        } : {}),
+        ...(branchId ? { branchId } : {}),
       };
     }
 
