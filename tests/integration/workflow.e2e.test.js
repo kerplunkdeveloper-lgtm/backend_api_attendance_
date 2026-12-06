@@ -50,7 +50,16 @@ describe("daily workflow, end to end", { skip: !url && "TEST_DATABASE_URL not se
     await prisma.user.update({ where: { id: admin.id }, data: { emailVerifiedAt: new Date() } });
 
     const shift = await prisma.shift.create({
-      data: { organizationId: admin.organizationId, name: "Day", startTime: "00:00", endTime: "23:59" },
+      // This fixture exercises the attendance workflow, not weekly-off policy.
+      // Include Sunday so the test remains deterministic when CI runs on a
+      // Sunday (the production default is Monday-Saturday).
+      data: {
+        organizationId: admin.organizationId,
+        name: "Day",
+        startTime: "00:00",
+        endTime: "23:59",
+        workingDays: "0,1,2,3,4,5,6",
+      },
     });
     const branch = await prisma.branch.create({ data: { organizationId: admin.organizationId, name: `Main ${label}` } });
 
@@ -112,7 +121,7 @@ describe("daily workflow, end to end", { skip: !url && "TEST_DATABASE_URL not se
     if (server) await new Promise((resolve) => server.close(resolve));
     if (prisma && orgIds.length) {
       // Children first; the tenant guard is bypassed by deleting through raw SQL per table.
-      for (const table of ["AttendanceCorrection", "Attendance", "WorkFromHomeRequest", "ShootRequestParticipant", "ShootRequest", "Notification", "Employee", "Department", "User", "Shift", "Branch", "Subscription", "Organization"]) {
+      for (const table of ["AttendanceCorrection", "Attendance", "WorkFromHomeRequest", "ShootRequest", "Notification", "Employee", "Department", "User", "Shift", "Branch", "Subscription", "LeaveType", "Organization"]) {
         const col = table === "Organization" ? "id" : "organizationId";
         await prisma.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "${col}" = ANY($1::text[])`, orgIds).catch(() => {});
       }
