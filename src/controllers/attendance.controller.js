@@ -283,7 +283,7 @@ class AttendanceController {
    */
   async adminMarkAttendance(req, res) {
     try {
-      const { employeeId, date, status, checkIn, checkOut, reason } = req.body;
+      const { employeeId, date, status, leaveTypeId, checkIn, checkOut, reason } = req.body;
       if (!employeeId || !date || !status) {
         return res
           .status(400)
@@ -298,6 +298,7 @@ class AttendanceController {
         employeeId,
         date,
         status,
+        leaveTypeId,
         checkIn,
         checkOut,
         reason,

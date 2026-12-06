@@ -1634,12 +1634,24 @@ const getBreakDetails = async ({ userId, employeeId, organizationId, attendanceI
  * Also supports marking WEEK_OFF, HOLIDAY, ON_LEAVE without going through
  * the correction request flow.
  */
-const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, date, status, checkIn, checkOut, reason }) => {
+const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, date, status, leaveTypeId, checkIn, checkOut, reason }) => {
   const validStatuses = ["PRESENT", "ABSENT", "LATE", "HALF_DAY", "SHORT_HOURS", "ON_LEAVE", "HOLIDAY", "WEEK_OFF", "WORK_FROM_HOME"];
   if (!validStatuses.includes(status)) {
     const error = new Error(`Invalid status. Allowed: ${validStatuses.join(", ")}`);
     error.statusCode = 400;
     throw error;
+  }
+
+  let selectedLeaveType = null;
+  if (status === "ON_LEAVE") {
+    selectedLeaveType = leaveTypeId
+      ? await prisma.leaveType.findFirst({ where: { id: leaveTypeId, organizationId, isActive: true } })
+      : null;
+    if (!selectedLeaveType) {
+      const error = new Error("A valid leave type is required when marking On leave");
+      error.statusCode = 400;
+      throw error;
+    }
   }
 
   const employee = await prisma.employee.findFirst({
@@ -1745,6 +1757,32 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         lunchMinutes: existingLunchMinutes,
       },
     });
+
+    if (status === "ON_LEAVE" && selectedLeaveType) {
+      const existingLeave = await tx.leaveRequest.findFirst({
+        where: { organizationId, employeeId, startDate: targetDate, endDate: targetDate, status: { not: "REJECTED" } },
+        orderBy: { createdAt: "desc" },
+      });
+      const leaveReason = reason?.trim() || `Admin marked ${selectedLeaveType.code} leave`;
+      if (existingLeave) {
+        await tx.leaveRequest.update({
+          where: { id: existingLeave.id },
+          data: { leaveTypeId: selectedLeaveType.id, totalDays: 1, reason: leaveReason, status: "APPROVED", reviewedBy: adminUserId, reviewNote: "Directly marked by Admin/HR" },
+        });
+      } else {
+        await tx.leaveRequest.create({
+          data: { organizationId, employeeId, leaveTypeId: selectedLeaveType.id, startDate: targetDate, endDate: targetDate, totalDays: 1, reason: leaveReason, status: "APPROVED", reviewedBy: adminUserId, reviewNote: "Directly marked by Admin/HR" },
+        });
+      }
+      const alreadyCosted = existingLeave?.status === "APPROVED" && existingLeave.leaveTypeId === selectedLeaveType.id;
+      if (selectedLeaveType.isPaid && !alreadyCosted) {
+        await tx.leaveBalance.upsert({
+          where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId: selectedLeaveType.id, year: targetDate.getUTCFullYear() } },
+          update: { usedDays: { increment: 1 } },
+          create: { organizationId, employeeId, leaveTypeId: selectedLeaveType.id, year: targetDate.getUTCFullYear(), allocatedDays: selectedLeaveType.daysAllowed, usedDays: 1 },
+        });
+      }
+    }
 
     // Keep direct Admin/HR corrections in the same correction stream used by
     // the attendance table. The audit log is not queryable as a table reason.

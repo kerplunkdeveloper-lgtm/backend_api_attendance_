@@ -947,6 +947,7 @@ class PayrollService {
         loanRecovery,
         deductionsTotal: money.sum(deductionsTotal, loanRecovery),
       },
+      loanRecoveryDetails: loanPreview.recoveries || [],
       reimbursements,
       approvedExpenses: approvedExpenses.map((e) => ({
         id: e.id,
@@ -1326,7 +1327,7 @@ class PayrollService {
     // Hide any legacy payslip that was created before the joining-date guard
     // was introduced. This keeps payroll screens and exports correct while
     // preserving the database record for an auditable correction workflow.
-    return rows.filter((payslip) => {
+    const visibleRows = rows.filter((payslip) => {
       if (!payslip.employee?.dateOfJoining) return true;
       const periodEnd = payslip.periodEnd || getPayrollPeriod(
         payslip.month,
@@ -1336,6 +1337,39 @@ class PayrollService {
       ).end;
       return new Date(payslip.employee.dateOfJoining).getTime() <= new Date(periodEnd).getTime();
     });
+
+    // Repayments are period-scoped ledger records, not current loan status.
+    // This keeps CLOSED loans and regenerated payslips visible without mixing
+    // another month or organization into the response.
+    if (prisma.loanRepayment?.findMany && visibleRows.length) {
+      const employeeIds = visibleRows.map((row) => row.employeeId);
+      const periods = Array.from(new Map(visibleRows.map((row) => [`${row.month}:${row.year}`, { month: row.month, year: row.year }])).values());
+      const repayments = await prisma.loanRepayment.findMany({
+        where: { organizationId, employeeId: { in: employeeIds }, source: "PAYROLL", OR: periods },
+        include: { loan: { select: { id: true, amount: true, monthlyRecovery: true, outstanding: true, status: true } } },
+      });
+      const repaymentsByKey = new Map();
+      for (const repayment of repayments) {
+        const key = `${repayment.employeeId}:${repayment.month}:${repayment.year}`;
+        const list = repaymentsByKey.get(key) || [];
+        list.push({
+          repaymentId: repayment.id,
+          loanId: repayment.loanId,
+          amount: Number(repayment.amount || 0),
+          approvedAmount: Number(repayment.loan?.amount || 0),
+          monthlyRecovery: Number(repayment.loan?.monthlyRecovery || 0),
+          outstanding: Number(repayment.loan?.outstanding || 0),
+          loanStatus: repayment.loan?.status || "CLOSED",
+          payslipId: repayment.payslipId,
+        });
+        repaymentsByKey.set(key, list);
+      }
+      return visibleRows.map((row) => ({
+        ...row,
+        loanRecoveryDetails: repaymentsByKey.get(`${row.employeeId}:${row.month}:${row.year}`) || [],
+      }));
+    }
+    return visibleRows;
   }
 
   /** Generates the filtered payroll table as a real downloadable PDF. */
@@ -1699,8 +1733,17 @@ class PayrollService {
     }
 
     const amount = money.round(overtimePay);
-    const grossSalary = money.sum(existing.baseSalary, existing.hra, existing.transport, existing.special, existing.otherAllowance, amount);
-    const netSalary = money.atLeastZero(money.subtract(money.sum(grossSalary, existing.reimbursements), existing.deductionsTotal));
+    // Keep the same salary equation used when the payslip was generated.
+    // `deductionsTotal` already includes loan recovery in generated payslips,
+    // even though loanRecovery is also retained as a separate display field;
+    // subtracting it again here would reduce take-home pay twice.
+    const allowancesTotal = existing.allowancesTotal != null
+      ? existing.allowancesTotal
+      : money.sum(existing.hra, existing.transport, existing.special, existing.otherAllowance);
+    const grossSalary = money.sum(existing.baseSalary, allowancesTotal, amount);
+    const netSalary = money.atLeastZero(
+      money.sum(money.subtract(grossSalary, existing.deductionsTotal), existing.reimbursements),
+    );
     return prisma.payslip.update({
       where: { id: payslipId },
       data: {
@@ -1852,6 +1895,22 @@ class PayrollService {
       }] : []),
     ];
 
+    const loanRecoveryDetails = prisma.loanRepayment?.findMany
+      ? (await prisma.loanRepayment.findMany({
+          where: { organizationId, employeeId: payslip.employeeId, month: payslip.month, year: payslip.year, source: "PAYROLL" },
+          include: { loan: { select: { id: true, amount: true, monthlyRecovery: true, outstanding: true, status: true } } },
+        })).map((repayment) => ({
+          repaymentId: repayment.id,
+          loanId: repayment.loanId,
+          amount: Number(repayment.amount || 0),
+          approvedAmount: Number(repayment.loan?.amount || 0),
+          monthlyRecovery: Number(repayment.loan?.monthlyRecovery || 0),
+          outstanding: Number(repayment.loan?.outstanding || 0),
+          loanStatus: repayment.loan?.status || "CLOSED",
+          payslipId: repayment.payslipId,
+        }))
+      : [];
+
     return {
       payslipId: payslip.id,
       referenceNo: `WP-PAY-${payslip.year}-${String(payslip.month).padStart(2, "0")}-${payslip.employee.employeeCode}`,
@@ -1916,6 +1975,7 @@ class PayrollService {
         permissionDeduction: Number(payslip.permissionDeduction || 0),
       },
       shootSettlements: Array.isArray(payslip.shootSettlementBreakdown) ? payslip.shootSettlementBreakdown : [],
+      loanRecoveryDetails,
       dailyPayroll: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll : [],
       rates: {
         dailyRate,
