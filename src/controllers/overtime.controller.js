@@ -75,6 +75,18 @@ class OvertimeController {
       return res.status(200).json(result);
     } catch (error) { return fail(res, error); }
   }
+
+  async correctApprovedRequest(req, res) {
+    try {
+      const result = await overtimeService.correctApprovedOvertimeRequest(
+        req.user.organizationId,
+        req.params.id,
+        req.user.id,
+        { ...req.body, reviewerRole: req.user.role },
+      );
+      return res.status(200).json(result);
+    } catch (error) { return fail(res, error); }
+  }
 }
 
 module.exports = new OvertimeController();

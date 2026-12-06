@@ -39,6 +39,12 @@ router.patch(
   validate(schemas.reviewRequest),
   overtimeController.reviewRequest,
 );
+router.patch(
+  "/:id/correct",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  validate(schemas.correctOvertimeApproval),
+  overtimeController.correctApprovedRequest,
+);
 router.post(
   "/:id/review",
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
