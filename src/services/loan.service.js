@@ -180,6 +180,52 @@ async function outstandingForEmployee(organizationId, employeeId, client = prism
 async function recoverForPayroll({ organizationId, employeeId, month, year, payslipId, commit, tx }) {
   const client = tx || prisma;
   if (!client.loanAdvance?.findMany) return { total: 0, recoveries: [] };
+
+  // The repayment ledger is the source of truth for a payroll period. A loan
+  // may be CLOSED after the first run, so looking only at active loans makes a
+  // regeneration erase an already recovered amount from the payslip.
+  const existingRepayments = client.loanRepayment?.findMany
+    ? await client.loanRepayment.findMany({
+        where: { organizationId, employeeId, month, year, source: "PAYROLL" },
+        include: {
+          loan: {
+            select: {
+              id: true,
+              amount: true,
+              monthlyRecovery: true,
+              outstanding: true,
+              status: true,
+            },
+          },
+        },
+      })
+    : [];
+  const postedByLoanId = new Map(existingRepayments.map((repayment) => [repayment.loanId, repayment]));
+  const recoveries = [];
+  let total = 0;
+
+  for (const repayment of existingRepayments) {
+    const amount = Number(repayment.amount || 0);
+    if (commit && payslipId && repayment.payslipId !== payslipId && client.loanRepayment?.update) {
+      await client.loanRepayment.update({
+        where: { id: repayment.id },
+        data: { payslipId },
+      });
+    }
+    total += amount;
+    recoveries.push({
+      repaymentId: repayment.id,
+      loanId: repayment.loanId,
+      amount,
+      approvedAmount: Number(repayment.loan?.amount || 0),
+      monthlyRecovery: Number(repayment.loan?.monthlyRecovery || 0),
+      outstanding: Number(repayment.loan?.outstanding || 0),
+      loanStatus: repayment.loan?.status || "CLOSED",
+      alreadyPosted: true,
+      payslipId: payslipId || repayment.payslipId || null,
+    });
+  }
+
   const loans = await client.loanAdvance.findMany({
     where: {
       organizationId,
@@ -189,53 +235,104 @@ async function recoverForPayroll({ organizationId, employeeId, month, year, pays
     },
   });
 
-  let total = 0;
-  const recoveries = [];
-
   for (const loan of loans) {
+    if (postedByLoanId.has(loan.id)) continue;
     const planned = Math.min(Number(loan.monthlyRecovery || 0), Number(loan.outstanding || 0));
     if (planned <= 0) continue;
 
     let amount = planned;
-    if (client.loanRepayment) {
+    if (client.loanRepayment?.findFirst) {
       const existing = await client.loanRepayment.findFirst({
-        where: { loanId: loan.id, year, month, source: "PAYROLL" },
+        where: { loanId: loan.id, organizationId, employeeId, year, month, source: "PAYROLL" },
       });
       if (existing) {
         amount = Number(existing.amount);
+        if (commit && payslipId && existing.payslipId !== payslipId && client.loanRepayment.update) {
+          await client.loanRepayment.update({ where: { id: existing.id }, data: { payslipId } });
+        }
         total += amount;
-        recoveries.push({ loanId: loan.id, amount, alreadyPosted: true });
+        recoveries.push({
+          repaymentId: existing.id,
+          loanId: loan.id,
+          amount,
+          approvedAmount: Number(loan.amount || 0),
+          monthlyRecovery: Number(loan.monthlyRecovery || 0),
+          outstanding: Number(loan.outstanding || 0),
+          loanStatus: loan.status,
+          alreadyPosted: true,
+          payslipId: payslipId || existing.payslipId || null,
+        });
         continue;
       }
     }
 
+    // Serialize recoveries for one loan. The repayment unique key prevents a
+    // duplicate ledger row, while this row lock prevents a second concurrent
+    // payroll from deducting the same outstanding balance before it discovers
+    // the first period row.
+    if (commit && client.$queryRaw && client.loanRepayment?.findFirst) {
+      await client.$queryRaw`SELECT "id" FROM "LoanAdvance" WHERE "id" = ${loan.id} AND "organizationId" = ${organizationId} FOR UPDATE`;
+      const lockedExisting = await client.loanRepayment.findFirst({
+        where: { loanId: loan.id, organizationId, employeeId, year, month, source: "PAYROLL" },
+      });
+      if (lockedExisting) {
+        amount = Number(lockedExisting.amount || 0);
+        if (payslipId && lockedExisting.payslipId !== payslipId && client.loanRepayment.update) {
+          await client.loanRepayment.update({ where: { id: lockedExisting.id }, data: { payslipId } });
+        }
+        total += amount;
+        recoveries.push({ repaymentId: lockedExisting.id, loanId: loan.id, amount, approvedAmount: Number(loan.amount || 0), monthlyRecovery: Number(loan.monthlyRecovery || 0), outstanding: Number(loan.outstanding || 0), loanStatus: loan.status, alreadyPosted: true, payslipId: payslipId || lockedExisting.payslipId || null });
+        continue;
+      }
+    }
+
+    let repayment = null;
     if (commit) {
       if (client.loanRepayment) {
-        await client.loanRepayment.create({
-          data: {
-            organizationId,
-            loanId: loan.id,
-            employeeId,
-            amount,
-            year,
-            month,
-            source: "PAYROLL",
-            payslipId: payslipId || null,
-          },
-        });
+        try {
+          repayment = await client.loanRepayment.create({
+            data: {
+              organizationId,
+              loanId: loan.id,
+              employeeId,
+              amount,
+              year,
+              month,
+              source: "PAYROLL",
+              payslipId: payslipId || null,
+            },
+          });
+        } catch (error) {
+          // Another concurrent regeneration may have won the unique period
+          // key. Reuse its ledger row and do not deduct the loan a second time.
+          if (error?.code !== "P2002" || !client.loanRepayment.findFirst) throw error;
+          const concurrent = await client.loanRepayment.findFirst({ where: { loanId: loan.id, organizationId, employeeId, year, month, source: "PAYROLL" } });
+          if (!concurrent) throw error;
+          if (payslipId && concurrent.payslipId !== payslipId && client.loanRepayment.update) {
+            await client.loanRepayment.update({ where: { id: concurrent.id }, data: { payslipId } });
+          }
+          amount = Number(concurrent.amount || 0);
+          total += amount;
+          recoveries.push({ repaymentId: concurrent.id, loanId: loan.id, amount, approvedAmount: Number(loan.amount || 0), monthlyRecovery: Number(loan.monthlyRecovery || 0), outstanding: Number(loan.outstanding || 0), loanStatus: loan.status, alreadyPosted: true, payslipId: payslipId || concurrent.payslipId || null });
+          continue;
+        }
       }
-      const nextOutstanding = Math.max(0, Number(loan.outstanding) - amount);
-      await client.loanAdvance.update({
-        where: { id: loan.id },
-        data: {
-          outstanding: nextOutstanding,
-          status: nextOutstanding <= 0 ? "CLOSED" : "APPROVED",
-        },
-      });
+      if (client.loanAdvance.updateMany) {
+        const updated = await client.loanAdvance.updateMany({
+          where: { id: loan.id, organizationId, status: "APPROVED", outstanding: { gte: amount } },
+          data: { outstanding: { decrement: amount } },
+        });
+        if (!updated.count) throw Object.assign(new Error("Loan recovery changed concurrently; regenerate payroll again."), { statusCode: 409 });
+        const current = client.loanAdvance.findUnique ? await client.loanAdvance.findUnique({ where: { id: loan.id }, select: { outstanding: true } }) : null;
+        if (current && Number(current.outstanding) <= 0) await client.loanAdvance.update({ where: { id: loan.id }, data: { status: "CLOSED" } });
+      } else {
+        const nextOutstanding = Math.max(0, Number(loan.outstanding) - amount);
+        await client.loanAdvance.update({ where: { id: loan.id }, data: { outstanding: nextOutstanding, status: nextOutstanding <= 0 ? "CLOSED" : "APPROVED" } });
+      }
     }
 
     total += amount;
-    recoveries.push({ loanId: loan.id, amount, alreadyPosted: false });
+    recoveries.push({ repaymentId: repayment?.id || null, loanId: loan.id, amount, approvedAmount: Number(loan.amount || 0), monthlyRecovery: Number(loan.monthlyRecovery || 0), outstanding: Math.max(0, Number(loan.outstanding || 0) - amount), loanStatus: amount >= Number(loan.outstanding || 0) ? "CLOSED" : "APPROVED", alreadyPosted: false, payslipId: payslipId || null });
   }
 
   return { total, recoveries };
