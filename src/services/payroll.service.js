@@ -70,6 +70,21 @@ const STATUS_TRANSITIONS = {
 /** Normalise a Date to a YYYY-MM-DD key for set membership tests. */
 const toDateKey = (date) => new Date(date).toISOString().slice(0, 10);
 
+function monthlyBasicForSlip(row, structure, dateOfJoining = null) {
+  if (row.configuredBaseSalary != null) return Number(row.configuredBaseSalary);
+  // Legacy slip: proration only applies in the joining cycle, and loss of pay
+  // is a deduction, not a cut to basic. So when the employee joined before
+  // this cycle began, the stored basic IS the monthly basic.
+  if (dateOfJoining && row.baseSalary != null) {
+    const cycleStart = row.periodStart
+      ? new Date(row.periodStart)
+      : new Date(Date.UTC(row.year, row.month - 2, 1));
+    if (new Date(dateOfJoining) < cycleStart) return Number(row.baseSalary);
+  }
+  if (structure?.baseSalary == null || structure.updatedAt > row.createdAt) return null;
+  return Number(structure.baseSalary);
+}
+
 /**
  * Payroll must never create an earning or loss-of-pay day before the employee
  * actually joined. A null joining date is retained for legacy employees whose
@@ -561,7 +576,7 @@ class PayrollService {
       throw error;
     }
 
-    const effectiveBasisDays = resolveDayBasis(policy.payrollDayBasis, payrollPeriod, policy.workingDaysPerMonth);
+    const effectiveBasisDays = resolveDayBasis(policy.payrollDayBasis, period, policy.workingDaysPerMonth);
 
     const salary = employee.salaryStructure;
 
@@ -578,16 +593,16 @@ class PayrollService {
     const otherAllowance = prorate(salary.otherAllowance);
     const allowancesTotal = money.sum(hra, transport, special, otherAllowance);
     const pauseSalaryBasisAmount = policy.pauseDeductionSalaryBasis === "MONTHLY_CTC"
-      ? (monthlyCtc || (annualCtc ? annualCtc / 12 : baseSalary))
+      ? (monthlyCtc || (annualCtc ? annualCtc / 12 : salary.baseSalary))
       : policy.pauseDeductionSalaryBasis === "GROSS_SALARY"
-        ? money.sum(baseSalary, allowancesTotal)
-        : baseSalary;
+        ? money.sum(salary.baseSalary, salary.hra, salary.transport, salary.special, salary.otherAllowance)
+        : salary.baseSalary;
     const pf = Number(salary.pf || 0);
     const esi = Number(salary.esi || 0);
     const professionalTax = Number(salary.professionalTax || 0);
     const overtimeMultiplier = Number(salary.overtimeRate) || 1.5;
 
-    const dailyRate = money.divide(baseSalary, effectiveBasisDays);
+    const dailyRate = money.divide(salary.baseSalary, effectiveBasisDays);
     const hourlyRate = money.divide(dailyRate, 8);
     const pauseHourlyRate = money.divide(money.divide(pauseSalaryBasisAmount, effectiveBasisDays), 8);
 
@@ -781,11 +796,8 @@ class PayrollService {
       totalOvertimeMinutes = Math.max(0, Number(overtimeAllocation.settledCashMinutes ?? overtimeAllocation.cashMinutes ?? 0));
     }
 
-    const overtimeHours = Math.round((totalOvertimeMinutes / 60) * 10) / 10;
-    const overtimePay = money.multiply(
-      money.multiply(hourlyRate, overtimeHours),
-      overtimeMultiplier
-    );
+    const overtimeHours = round2(totalOvertimeMinutes / 60);
+    const overtimePay = money.multiply(hourlyRate, totalOvertimeMinutes / 60 * overtimeMultiplier);
 
     // Permission hours approved in this cycle. The monthly allowance covers the first hours in
     // each cycle; hours beyond it are charged at the hourly rate.
@@ -921,6 +933,7 @@ class PayrollService {
       salaryBreakdown: {
         annualCtc,
         monthlyCtc,
+        configuredBaseSalary: Number(salary.baseSalary || 0),
         baseSalary,
         hra,
         transport,
@@ -1174,6 +1187,7 @@ class PayrollService {
         unpaidLeaveDays: payroll.attendanceSummary.unpaidLeaveDays,
         overtimeHours: payroll.attendanceSummary.overtimeHours,
         baseSalary: payroll.salaryBreakdown.baseSalary,
+        configuredBaseSalary: payroll.salaryBreakdown.configuredBaseSalary,
         hra: payroll.salaryBreakdown.hra || 0,
         transport: payroll.salaryBreakdown.transport || 0,
         special: payroll.salaryBreakdown.special || 0,
@@ -1306,6 +1320,9 @@ class PayrollService {
             lastName: true,
             employeeCode: true,
             dateOfJoining: true,
+            // Keep the configured monthly basic available to the payroll list.
+            // `payslip.baseSalary` is the payable (joining-date prorated) amount.
+            salaryStructure: { select: { baseSalary: true, updatedAt: true } },
             department: { select: { id: true, name: true } },
             branch: { select: { id: true, name: true } },
           },
@@ -1366,10 +1383,14 @@ class PayrollService {
       }
       return visibleRows.map((row) => ({
         ...row,
+        configuredBaseSalary: monthlyBasicForSlip(row, row.employee?.salaryStructure, row.employee?.dateOfJoining),
         loanRecoveryDetails: repaymentsByKey.get(`${row.employeeId}:${row.month}:${row.year}`) || [],
       }));
     }
-    return visibleRows;
+    return visibleRows.map((row) => ({
+      ...row,
+      configuredBaseSalary: monthlyBasicForSlip(row, row.employee?.salaryStructure, row.employee?.dateOfJoining),
+    }));
   }
 
   /** Generates the filtered payroll table as a real downloadable PDF. */
@@ -1395,7 +1416,7 @@ class PayrollService {
         slip.employee?.employeeCode || "",
         slip.employee?.branch?.name || "Unassigned",
         `${slip.month}/${slip.year}`,
-        money(slip.baseSalary ?? slip.basicSalary),
+        slip.configuredBaseSalary == null ? "-" : money(slip.configuredBaseSalary),
         money(slip.grossSalary),
         money(slip.lateDeduction),
         money(slip.pauseDeduction ?? slip.breakDeduction),
@@ -1449,11 +1470,12 @@ class PayrollService {
   async getMyPayslips(userId, organizationId) {
     const employee = await prisma.employee.findFirst({
       where: { userId, organizationId },
+      select: { id: true, dateOfJoining: true, salaryStructure: { select: { baseSalary: true, updatedAt: true } } },
     });
 
     if (!employee) return [];
 
-    return await prisma.payslip.findMany({
+    const payslips = await prisma.payslip.findMany({
       take: 120, // safety cap: a person's own history can grow for years
       // Employees must not see payroll until it has actually been disbursed.
       // The same rule is enforced again on details/PDF access below.
@@ -1472,6 +1494,7 @@ class PayrollService {
       },
       orderBy: [{ year: "desc" }, { month: "desc" }],
     });
+    return payslips.map((row) => ({ ...row, configuredBaseSalary: monthlyBasicForSlip(row, employee.salaryStructure, employee.dateOfJoining) }));
   }
 
   /**
@@ -1780,6 +1803,7 @@ class PayrollService {
             user: { select: { email: true } },
             department: { select: { name: true } },
             branch: { select: { name: true, address: true } },
+            salaryStructure: { select: { baseSalary: true, updatedAt: true } },
           },
         },
       },
@@ -1816,11 +1840,13 @@ class PayrollService {
       ? `${template.addressLine1}${template.addressLine2 ? ", " + template.addressLine2 : ""}`
       : (payslip.employee.branch?.address || "Corporate Headquarters, Cyber City, Phase II");
 
-    const dailyRate = payslip.workingDays > 0 ? Math.round((Number(payslip.baseSalary) / payslip.workingDays) * 100) / 100 : 0;
+    const dailyRate = payslip.dailyPayroll?.[0]?.perDaySalary ?? money.divide(
+      payslip.configuredBaseSalary ?? payslip.baseSalary, payslip.workingDays,
+    );
     const hourlyRate = Math.round((dailyRate / 8) * 100) / 100;
 
     const earnings = [
-      { label: "Basic Salary", amount: Number(payslip.baseSalary), category: "BASIC" },
+      { label: "Earned Basic (before deductions)", amount: Number(payslip.baseSalary), category: "BASIC" },
       { label: "House Rent Allowance (HRA)", amount: Number(payslip.hra || 0), category: "ALLOWANCE" },
       { label: "Transport Allowance", amount: Number(payslip.transport || 0), category: "ALLOWANCE" },
       { label: "Special Allowance", amount: Number(payslip.special || 0), category: "ALLOWANCE" },
@@ -1984,6 +2010,7 @@ class PayrollService {
       earnings,
       deductions,
       totals: {
+        configuredBaseSalary: monthlyBasicForSlip(payslip, payslip.employee.salaryStructure, payslip.employee.dateOfJoining),
         baseSalary: Number(payslip.baseSalary),
         grossSalary: gross,
         reimbursements: Number(payslip.reimbursements || 0),
