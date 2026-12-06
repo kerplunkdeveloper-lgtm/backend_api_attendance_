@@ -2507,7 +2507,9 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   const todayFallsInRange = Boolean(from && to && from <= todayKeyForRange && todayKeyForRange <= to);
   const mayAddVirtualAbsence = canSeeTeam && todayFallsInRange &&
     (!status || status === "ALL" || status === "ABSENT");
-  const mayAddVirtualHoliday = Boolean(from || to) && (!status || status === "ALL" || status === "HOLIDAY");
+  // The UI sends no `status` at all for its "All" tab, so treat undefined as "ALL".
+  const showAll = !status || status === "ALL";
+  const mayAddVirtualHoliday = Boolean(from || to) && (showAll || status === "HOLIDAY" || status === "WEEK_OFF");
   const needsVirtualRows = mayAddVirtualAbsence || mayAddVirtualHoliday;
 
   const [records, total] = await Promise.all([
@@ -2599,6 +2601,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   // row exists for that date. This keeps the attendance log complete for both
   // admins and employees, including historical date ranges.
   let virtualHoliday = [];
+  let virtualWeekOff = [];
   const dateKey = (value) => new Date(value).toISOString().slice(0, 10);
   if (mayAddVirtualHoliday) {
     const holidayDateWhere = {};
@@ -2648,7 +2651,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     const holidayEmployees = await prisma.employee.findMany({
       where: employeeWhere,
       select: {
-        id: true, firstName: true, lastName: true, employeeCode: true, designation: true, avatarUrl: true, avatarStorageKey: true, branchId: true,
+        id: true, firstName: true, lastName: true, employeeCode: true, designation: true, avatarUrl: true, avatarStorageKey: true, branchId: true, dateOfJoining: true,
         department: { select: { id: true, name: true } },
         user: { select: { email: true, role: true, avatarUrl: true, avatarStorageKey: true } },
         branch: { select: { id: true, name: true, radiusMeters: true, ...(canSeeLocation ? { latitude: true, longitude: true } : {}) } },
@@ -2697,17 +2700,69 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
         });
       }
     }
+
+    // Weekly offs are shift-calendar days, not punch records. The nightly marker
+    // writes WEEK_OFF rows only after a day closes — and not at all for a day the
+    // job missed — so derive them from each employee's shift for every past day in
+    // the range that has no attendance row and is not a holiday / company leave.
+    if (from && to && (showAll || status === "WEEK_OFF")) {
+      const todayKeyForWeekOff = today.toISOString().slice(0, 10);
+      const endKey = String(to).slice(0, 10) < todayKeyForWeekOff ? String(to).slice(0, 10) : todayKeyForWeekOff;
+      let startKey = String(from).slice(0, 10);
+      // Bound the fan-out (employees x days) for very wide custom ranges.
+      const earliest = new Date(`${endKey}T00:00:00Z`);
+      earliest.setUTCDate(earliest.getUTCDate() - 92);
+      if (startKey < earliest.toISOString().slice(0, 10)) startKey = earliest.toISOString().slice(0, 10);
+
+      const closedFor = (employee, key) =>
+        holidayCalendar.some((item) => dateKey(item.date) === key && (!item.branchId || item.branchId === employee.branchId)) ||
+        companyLeaveCalendar.some((item) => key >= dateKey(item.startDate) && key <= dateKey(item.endDate) && (!item.branchId || item.branchId === employee.branchId));
+
+      for (const employee of holidayEmployees) {
+        const workingDays = String(employee.shift?.workingDays || "")
+          .split(",").map((day) => day.trim()).filter(Boolean).map(Number);
+        if (!workingDays.length) continue; // No shift calendar, so no way to know the weekly off.
+        const joinKey = employee.dateOfJoining ? dateKey(employee.dateOfJoining) : null;
+        for (let cursor = new Date(`${startKey}T00:00:00Z`); dateKey(cursor) <= endKey; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+          const key = dateKey(cursor);
+          if (workingDays.includes(cursor.getUTCDay())) continue;
+          if (joinKey && key < joinKey) continue;
+          if (alreadyRecorded.has(`${employee.id}:${key}`)) continue;
+          if (closedFor(employee, key)) continue; // Shown as a holiday instead.
+          virtualWeekOff.push({
+            id: `virtual-weekoff-${employee.id}-${key}`,
+            organizationId,
+            employeeId: employee.id,
+            date: new Date(`${key}T00:00:00.000Z`),
+            status: "WEEK_OFF",
+            checkIn: null,
+            checkOut: null,
+            checkInLocation: null,
+            checkOutLocation: null,
+            employee,
+            branch: employee.branch,
+            shift: employee.shift,
+            events: [],
+          });
+        }
+      }
+    }
   }
 
-  const combined = (status === "ABSENT" || status === "ALL" ? [...records, ...virtualAbsent] : records)
-    .concat(status === "HOLIDAY" || status === "ALL" ? virtualHoliday : [])
+  const addAbsent = showAll || status === "ABSENT";
+  const addHoliday = showAll || status === "HOLIDAY";
+  const addWeekOff = showAll || status === "WEEK_OFF";
+  const combined = (addAbsent ? [...records, ...virtualAbsent] : records)
+    .concat(addHoliday ? virtualHoliday : [])
+    .concat(addWeekOff ? virtualWeekOff : [])
     .map((row) => {
       const holiday = virtualHoliday.find((item) => item.employeeId === row.employeeId && dateKey(item.date) === dateKey(row.date));
       return presentAttendanceEmployeeImage(holiday && row.status !== "HOLIDAY" ? { ...row, holidayName: holiday.holidayName, holidayType: holiday.holidayType } : row);
     });
   combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   const paged = needsVirtualRows ? combined.slice(skip, skip + take) : combined;
-  const combinedTotal = total + virtualAbsent.length + virtualHoliday.length;
+  // Count only the virtual rows that were actually appended above.
+  const combinedTotal = total + (addAbsent ? virtualAbsent.length : 0) + (addHoliday ? virtualHoliday.length : 0) + (addWeekOff ? virtualWeekOff.length : 0);
   return {
     success: true,
     page: curPage,
