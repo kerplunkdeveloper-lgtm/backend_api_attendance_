@@ -172,6 +172,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       category = "OPEN"; lopDays = 0; note = "Today is still in progress";
     } else {
       lopDays = 1;
+      if (attendance?.missingPunchOut) note = "Punched in but did not punch out";
     }
 
     // Attendance status can be stale when a punch is corrected after the
@@ -559,7 +560,7 @@ class PayrollService {
       where: { id: employeeId, organizationId },
       include: {
         salaryStructure: true,
-        shift: { select: { workingDays: true, startTime: true, endTime: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true, totalWorkingMinutes: true } },
+        shift: { select: { workingDays: true, startTime: true, endTime: true, flexiblePunching: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true, totalWorkingMinutes: true } },
         user: { select: { email: true } },
       },
     });
@@ -620,13 +621,30 @@ class PayrollService {
     const todayKey = toIsoKey(todayDate);
 
     // Attendance rows for the cycle, and the per-day status they record
-    const attendances = await prisma.attendance.findMany({
+    const storedAttendances = await prisma.attendance.findMany({
       where: {
         employeeId,
         organizationId,
         date: { gte: payrollPeriod.start, lte: payrollPeriod.end },
       },
     });
+    // A past day with a punch-in but no punch-out is not a worked day: no hours
+    // were recorded, so it is an absence (not "late" plus a full-day short-hours
+    // charge on top). The nightly marker converts these rows, but a day it missed
+    // would otherwise stay LATE/PRESENT here. Flexible and overnight shifts can
+    // legitimately span midnight, so they are left alone, as is today's open session.
+    const shiftForOpenSessions = employee.shift;
+    const overnightShift = Boolean(shiftForOpenSessions?.startTime && shiftForOpenSessions?.endTime && shiftForOpenSessions.endTime <= shiftForOpenSessions.startTime);
+    const openSessionIsAbsence = !shiftForOpenSessions?.flexiblePunching && !overnightShift;
+    const attendances = storedAttendances.map((att) => (
+      openSessionIsAbsence
+        && att.checkIn && !att.checkOut
+        && toIsoKey(att.date) < todayKey
+        && ["PRESENT", "LATE", "SHORT_HOURS"].includes(att.status)
+        && !att.wfhNote?.startsWith("SHOOT:")
+        ? { ...att, status: "ABSENT", workingMinutes: 0, overtimeMinutes: 0, lateMinutes: 0, missingPunchOut: true }
+        : att
+    ));
     const attendanceStatusByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att.status]));
     const attendanceByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att]));
     // Overtime session timestamps are additive columns. During a rolling
