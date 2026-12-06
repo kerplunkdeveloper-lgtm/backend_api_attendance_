@@ -135,14 +135,18 @@ async function generatePayslipPdf(details) {
 
     doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff");
     const address = details.organization?.address || "Corporate Campus";
-    text(address, orgX, 42, { width: headerLeftW - (orgX - L), ellipsis: true });
+    // Allow up to two address lines, then place the tax id below whatever
+    // height the address really used so the two can never overlap.
+    const addrW = headerLeftW - (orgX - L);
+    const addrH = Math.min(doc.heightOfString(address, { width: addrW }), 22);
+    text(address, orgX, 42, { width: addrW, height: 22, lineBreak: true, ellipsis: true });
 
     if (details.organization?.taxIdentifierValue) {
       text(
         `${details.organization.taxIdentifierLabel || "Tax ID"}: ${details.organization.taxIdentifierValue}`,
         orgX,
-        56,
-        { width: headerLeftW - (orgX - L), ellipsis: true }
+        42 + addrH + 4,
+        { width: addrW, ellipsis: true }
       );
     }
 
@@ -163,9 +167,13 @@ async function generatePayslipPdf(details) {
     const pillBg = isPaid ? C.successBg : "#fef3c7";
     const pillTextColor = isPaid ? C.success : "#d97706";
 
-    doc.roundedRect(R - 90, curY, 90, 18, 9).fill(pillBg);
-    doc.font("Helvetica-Bold").fontSize(8).fillColor(pillTextColor);
-    text(status, R - 90, curY + 4, { width: 90, align: "center", characterSpacing: 1 });
+    // Size the pill to its label (e.g. "PENDING APPROVAL") instead of a fixed width.
+    const statusLabel = status.replace(/_/g, " ");
+    doc.font("Helvetica-Bold").fontSize(8);
+    const pillW = Math.ceil(doc.widthOfString(statusLabel, { characterSpacing: 0.8 })) + 24;
+    doc.roundedRect(R - pillW, curY, pillW, 18, 9).fill(pillBg);
+    doc.fillColor(pillTextColor);
+    text(statusLabel, R - pillW, curY + 5, { width: pillW, align: "center", characterSpacing: 0.8 });
 
     doc.font("Helvetica").fontSize(8.5).fillColor(C.muted);
     text(
@@ -361,7 +369,9 @@ async function generatePayslipPdf(details) {
     doc.roundedRect(L, curY, W, netH, 8).fill(C.primary);
 
     doc.font("Helvetica-Bold").fontSize(8).fillColor("#c7d2fe");
-    text("NET TAKE-HOME SALARY DISBURSED", L + 16, curY + 10, { characterSpacing: 1 });
+    // Short label: the long wording ran into the amount-in-words column, and
+    // "DISBURSED" was wrong for payslips that are still pending approval.
+    text("NET TAKE-HOME PAY", L + 16, curY + 10, { characterSpacing: 0.8 });
 
     const netSalary = details.totals?.netSalary ?? 0;
     doc.font("Helvetica-Bold").fontSize(18).fillColor("#ffffff");
