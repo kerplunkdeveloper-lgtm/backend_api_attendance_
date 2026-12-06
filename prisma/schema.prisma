@@ -1332,6 +1332,7 @@ model Payslip {
   unpaidLeaveDays          Decimal   @default(0) @db.Decimal(5, 1)
   overtimeHours            Decimal   @default(0) @db.Decimal(6, 2)
   baseSalary               Decimal   @db.Decimal(10, 2)
+  configuredBaseSalary     Decimal?  @db.Decimal(10, 2)
   hra                      Decimal   @default(0) @db.Decimal(10, 2)
   transport                Decimal   @default(0) @db.Decimal(10, 2)
   special                  Decimal   @default(0) @db.Decimal(10, 2)

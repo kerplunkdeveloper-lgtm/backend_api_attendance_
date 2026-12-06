@@ -19,12 +19,18 @@ const formatDate = (value) => {
 };
 
 const fetchLogo = async (logoUrl) => {
+  const dataMatch = String(logoUrl || "").match(/^data:image\/[^;]+;base64,(.+)$/i);
+  if (dataMatch) {
+    try { return Buffer.from(dataMatch[1], "base64"); } catch { return null; }
+  }
   if (!/^https?:\/\/[^\s"'<>]+$/i.test(String(logoUrl || ""))) return null;
   try {
     const res = await fetch(logoUrl);
     if (!res.ok) return null;
     const type = res.headers.get("content-type") || "";
-    if (!type.startsWith("image/")) return null;
+    // Some object stores return a generic binary content type for uploaded
+    // assets; PDFKit can still validate/decode the image bytes.
+    if (!type.startsWith("image/") && type !== "application/octet-stream") return null;
     return Buffer.from(await res.arrayBuffer());
   } catch {
     return null;
@@ -85,10 +91,12 @@ async function generatePayslipPdf(details) {
     const text = (val, x, y, opts = {}) =>
       doc.text(String(val ?? ""), x, y, { lineBreak: false, ...opts });
 
-    // Optional company logo
+    // Prefer the payslip template asset (it is already resolved to a signed URL
+    // by payroll.service), then fall back to the organization asset.
     let logoBuf = null;
-    if (details.organization?.logoUrl) {
-      logoBuf = await fetchLogo(details.organization.logoUrl);
+    const logoUrl = details.template?.logoUrl || details.organization?.logoUrl;
+    if (logoUrl) {
+      logoBuf = await fetchLogo(logoUrl);
     }
 
     let signatureBuf = null;
@@ -100,41 +108,53 @@ async function generatePayslipPdf(details) {
     doc.rect(0, 0, PAGE_W, 90).fill(C.primary);
 
     let orgX = L;
+    const headerRightW = 178;
+    const headerLeftW = W - headerRightW - 18;
     if (logoBuf) {
       try {
-        doc.image(logoBuf, L, 18, { fit: [54, 54] });
+        // White tile keeps transparent/dark logos readable on the brand banner.
+        doc.roundedRect(L, 18, 54, 54, 12).fill("#ffffff");
+        doc.image(logoBuf, L + 5, 23, { fit: [44, 44], align: "center", valign: "center" });
         orgX = L + 62;
       } catch {
         // Logo decoding fallback
+        logoBuf = null;
       }
     }
 
-        const orgName = details.organization?.name || "Clocked Enterprise";
+    if (!logoBuf) {
+      doc.roundedRect(L, 18, 54, 54, 12).fill("#ffffff");
+      doc.font("Helvetica-Bold").fontSize(20).fillColor(C.primary);
+      text(String(details.organization?.name || "C").trim().charAt(0).toUpperCase(), L, 34, { width: 54, align: "center" });
+      orgX = L + 62;
+    }
+
+    const orgName = details.template?.companyName || details.organization?.name || "Clocked Enterprise";
     doc.font("Helvetica-Bold").fontSize(16).fillColor("#ffffff");
-    text(orgName, orgX, 22, { width: 300, ellipsis: true });
+    text(orgName, orgX, 22, { width: headerLeftW - (orgX - L), ellipsis: true });
 
     doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff");
     const address = details.organization?.address || "Corporate Campus";
-    text(address, orgX, 42, { width: 310, ellipsis: true });
+    text(address, orgX, 42, { width: headerLeftW - (orgX - L), ellipsis: true });
 
     if (details.organization?.taxIdentifierValue) {
       text(
         `${details.organization.taxIdentifierLabel || "Tax ID"}: ${details.organization.taxIdentifierValue}`,
         orgX,
         56,
-        { width: 310, ellipsis: true }
+        { width: headerLeftW - (orgX - L), ellipsis: true }
       );
     }
 
     // Top Right: Payslip Title & Period
     doc.font("Helvetica-Bold").fontSize(14).fillColor("#ffffff");
-    text("SALARY PAYSLIP", L, 22, { width: W, align: "right" });
+    text("SALARY PAYSLIP", R - headerRightW, 22, { width: headerRightW, align: "right" });
 
     doc.font("Helvetica").fontSize(10).fillColor("#e0e7ff");
-    text(details.period?.periodLabel || "Monthly Pay", L, 40, { width: W, align: "right" });
+    text(details.period?.periodLabel || "Monthly Pay", R - headerRightW, 40, { width: headerRightW, align: "right" });
 
     doc.font("Helvetica").fontSize(8).fillColor("#c7d2fe");
-    text(`Ref: ${details.referenceNo || "WP-PAY"}`, L, 56, { width: W, align: "right" });
+    text(`Ref: ${details.referenceNo || "WP-PAY"}`, R - headerRightW, 56, { width: headerRightW, align: "right" });
 
     // ── 2. Status & Reference Pill ──────────────────────────────────
     let curY = 100;
@@ -159,16 +179,18 @@ async function generatePayslipPdf(details) {
     // ── 3. Employee Info Card ───────────────────────────────────────
     doc.roundedRect(L, curY, W, 84, 8).fillAndStroke(C.softBg, C.border);
 
+    const infoInnerW = W - 28;
+    const infoColW = infoInnerW / 4;
     const col1X = L + 14;
-    const col2X = L + 140;
-    const col3X = L + 280;
-    const col4X = L + 395;
+    const col2X = col1X + infoColW;
+    const col3X = col2X + infoColW;
+    const col4X = col3X + infoColW;
 
     const rowY1 = curY + 10;
     const rowY2 = curY + 34;
     const rowY3 = curY + 58;
 
-    const infoCell = (label, val, x, y, maxW = 120) => {
+    const infoCell = (label, val, x, y, maxW = infoColW - 8) => {
       doc.font("Helvetica-Bold").fontSize(7).fillColor(C.muted);
       text(label.toUpperCase(), x, y);
       doc.font("Helvetica-Bold").fontSize(8.5).fillColor(C.ink);
@@ -254,6 +276,10 @@ async function generatePayslipPdf(details) {
     }
 
     // ── 5. Side-by-Side: Earnings vs Deductions ──────────────────────
+    doc.font("Helvetica-Bold").fontSize(8).fillColor(C.body);
+    const monthlyBasic = details.totals?.configuredBaseSalary;
+    text(`Monthly Basic: ${monthlyBasic == null ? "-" : formatInr(monthlyBasic)}`, L, curY);
+    curY += 16;
     const colGap = 12;
     const tableW = (W - colGap) / 2;
     const earningsX = L;
@@ -344,8 +370,8 @@ async function generatePayslipPdf(details) {
     // Net pay words & formula breakdown
     const words = details.totals?.netSalaryInWords || "";
     if (showWords) {
-      doc.font("Helvetica-Oblique").fontSize(8).fillColor("#e0e7ff");
-      text(words, L + 180, curY + 14, { width: W - 195, ellipsis: true });
+      doc.font("Helvetica-Oblique").fontSize(7.5).fillColor("#e0e7ff");
+      text(words, L + 190, curY + 12, { width: W - 206, ellipsis: true });
     }
 
     doc.font("Helvetica").fontSize(7.5).fillColor("#c7d2fe");
@@ -353,7 +379,7 @@ async function generatePayslipPdf(details) {
     const formulaStr = reimbursements > 0
       ? `Math: Gross (${formatInr(gross)}) - Deductions (${formatInr(totDeductions)}) + Reimbursements (${formatInr(reimbursements)}) = ${formatInr(netSalary)}`
       : `Math: Gross (${formatInr(gross)}) - Total Deductions (${formatInr(totDeductions)}) = ${formatInr(netSalary)}`;
-    text(formulaStr, L + 180, curY + 30, { width: W - 195, ellipsis: true });
+    text(formulaStr, L + 190, curY + 30, { width: W - 206, ellipsis: true });
 
     curY += netH + 14;
 
@@ -364,11 +390,11 @@ async function generatePayslipPdf(details) {
     doc.font("Helvetica-Bold").fontSize(7.5).fillColor(C.ink);
     text("SALARY CALCULATION & DEDUCTIONS EXPLANATION:", L + 10, curY + 7);
 
-    const dailyRate = details.rates?.dailyRate || (details.attendance?.workingDays > 0 ? Math.round(details.totals?.baseSalary / details.attendance.workingDays) : 0);
+    const dailyRate = details.rates?.dailyRate || (details.attendance?.workingDays > 0 ? Math.round((details.totals?.configuredBaseSalary ?? details.totals?.baseSalary) / details.attendance.workingDays) : 0);
     const hourlyRate = details.rates?.hourlyRate || Math.round(dailyRate / 8);
 
     doc.font("Helvetica").fontSize(7).fillColor(C.body);
-    const explLine1 = `• Base Daily Rate: ${formatInr(dailyRate)}/day (Base Salary / Working Days) | Hourly Rate: ${formatInr(hourlyRate)}/hr (Daily Rate / 8 hrs).`;
+    const explLine1 = `• Base Daily Rate: ${formatInr(dailyRate)}/day (Monthly Basic / payroll days) | Hourly Rate: ${formatInr(hourlyRate)}/hr (Daily Rate / 8 hrs).`;
     text(explLine1, L + 10, curY + 19, { width: W - 20, ellipsis: true });
 
     const lopDays = details.attendance?.unpaidLeaveDays || 0;
@@ -404,13 +430,13 @@ async function generatePayslipPdf(details) {
     const sigName = details.template?.signatoryName || "Authorized Signatory";
 
     if (signatureBuf) {
-      try { doc.image(signatureBuf, sigX + 20, curY + 18, { fit: [100, 24] }); } catch { /* keep text signature fallback */ }
+      try { doc.image(signatureBuf, sigX + 20, curY + 8, { fit: [100, 24], align: "center", valign: "center" }); } catch { /* keep text signature fallback */ }
     }
-    doc.moveTo(sigX, curY + 34).lineTo(R, curY + 34).strokeColor(C.muted).stroke();
+    doc.moveTo(sigX, curY + 36).lineTo(R, curY + 36).strokeColor(C.muted).stroke();
     doc.font("Helvetica-Bold").fontSize(8).fillColor(C.ink);
-    text(sigName, sigX, curY + 38, { width: 140, align: "center" });
+    text(sigName, sigX, curY + 40, { width: 140, align: "center", ellipsis: true });
     doc.font("Helvetica").fontSize(7).fillColor(C.muted);
-    text(sigTitle, sigX, curY + 48, { width: 140, align: "center" });
+    text(sigTitle, sigX, curY + 51, { width: 140, align: "center", ellipsis: true });
 
     doc.end();
   });
