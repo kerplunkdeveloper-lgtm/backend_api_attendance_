@@ -6,10 +6,12 @@ stubSideEffects();
 
 let request;
 let attendanceWrites;
+let auditWrites;
 
 const tx = {
   attendance: { update: async (args) => { attendanceWrites.push(args); return {}; } },
   overtimeRequest: { update: async ({ data }) => ({ id: "ot-1", ...data }) },
+  auditLog: { create: async (args) => { auditWrites.push(args); return {}; } },
 };
 
 mockPrisma({
@@ -22,6 +24,7 @@ const overtimeService = require("../src/services/overtime.service");
 
 beforeEach(() => {
   attendanceWrites = [];
+  auditWrites = [];
   request = {
     id: "ot-1",
     organizationId: "org-1",
@@ -51,5 +54,55 @@ describe("overtime approval", () => {
   it("approves the full request by default", async () => {
     await overtimeService.reviewOvertimeRequest("org-1", "ot-1", "u-mgr", { status: "APPROVED", reviewerRole: "MANAGER" });
     assert.equal(attendanceWrites[0].data.overtimeMinutes, 90);
+  });
+
+  it("corrects approved minutes and records the before and after values", async () => {
+    request.status = "APPROVED";
+    request.approvedMinutes = 75;
+
+    const result = await overtimeService.correctApprovedOvertimeRequest(
+      "org-1",
+      "ot-1",
+      "u-mgr",
+      { approvedMinutes: 60, reviewNote: "Corrected time entry", reviewerRole: "MANAGER" },
+    );
+
+    assert.equal(attendanceWrites[0].data.overtimeMinutes, 60);
+    assert.equal(result.request.approvedMinutes, 60);
+    assert.deepEqual(JSON.parse(auditWrites[0].data.details), {
+      previousApprovedMinutes: 75,
+      correctedApprovedMinutes: 60,
+      reason: "Corrected time entry",
+    });
+  });
+
+  it("requires an approved request before correction", async () => {
+    await assert.rejects(
+      overtimeService.correctApprovedOvertimeRequest(
+        "org-1",
+        "ot-1",
+        "u-mgr",
+        { approvedMinutes: 60, reviewNote: "Correction", reviewerRole: "MANAGER" },
+      ),
+      (err) => err.statusCode === 400 && /Only approved/.test(err.message),
+    );
+    assert.equal(attendanceWrites.length, 0);
+    assert.equal(auditWrites.length, 0);
+  });
+
+  it("does not allow correction above the original request", async () => {
+    request.status = "APPROVED";
+    request.approvedMinutes = 75;
+    await assert.rejects(
+      overtimeService.correctApprovedOvertimeRequest(
+        "org-1",
+        "ot-1",
+        "u-mgr",
+        { approvedMinutes: 100, reviewNote: "Correction", reviewerRole: "MANAGER" },
+      ),
+      (err) => err.statusCode === 400 && /amount requested/.test(err.message),
+    );
+    assert.equal(attendanceWrites.length, 0);
+    assert.equal(auditWrites.length, 0);
   });
 });

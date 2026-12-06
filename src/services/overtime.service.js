@@ -448,6 +448,102 @@ class OvertimeService {
     return result;
   }
 
+  /** Correct hours on an already-approved request while retaining an audit trail. */
+  async correctApprovedOvertimeRequest(organizationId, requestId, reviewerUserId, { approvedMinutes, reviewNote, reviewerRole }) {
+    const request = await prisma.overtimeRequest.findFirst({
+      where: { id: requestId, organizationId },
+      include: { attendance: true, employee: { select: { id: true, userId: true, user: { select: { role: true } } } } },
+    });
+    if (!request) {
+      const error = new Error("Overtime request not found");
+      error.statusCode = 404;
+      throw error;
+    }
+    if (request.status !== "APPROVED") {
+      const error = new Error("Only approved overtime requests can be corrected");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (request.employee?.userId && request.employee.userId === reviewerUserId) {
+      const error = new Error("You cannot correct your own overtime request");
+      error.statusCode = 403;
+      throw error;
+    }
+    assertCanReview(request.employee?.user?.role, reviewerRole);
+
+    const correctedMinutes = Number(approvedMinutes);
+    if (!Number.isInteger(correctedMinutes) || correctedMinutes < 0 || correctedMinutes > request.requestedMinutes) {
+      const error = new Error(`Corrected time must be between 0 and ${request.requestedMinutes} minute(s), the amount requested.`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const note = String(reviewNote || "").trim().slice(0, 1000);
+    if (note.length < 3) {
+      const error = new Error("Enter a reason for correcting approved overtime");
+      error.statusCode = 400;
+      throw error;
+    }
+    const previousMinutes = Number(request.approvedMinutes ?? request.requestedMinutes);
+    if (correctedMinutes === previousMinutes) {
+      const error = new Error("Corrected hours must be different from the current approved hours");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      if (!request.otCheckIn && !request.plannedStartTime) {
+        await tx.attendance.update({ where: { id: request.attendanceId }, data: { overtimeMinutes: correctedMinutes } });
+      }
+      const updated = await tx.overtimeRequest.update({
+        where: { id: requestId },
+        data: { approvedMinutes: correctedMinutes, reviewedBy: reviewerUserId, reviewNote: note },
+        include: {
+          employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
+          attendance: { select: { id: true, date: true, overtimeMinutes: true } },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId,
+          userId: reviewerUserId,
+          employeeId: request.employeeId,
+          attendanceId: request.attendanceId,
+          action: "UPDATE",
+          entity: "OVERTIME_REQUEST",
+          entityId: requestId,
+          eventType: "OVERTIME_APPROVAL_CORRECTED",
+          details: JSON.stringify({ previousApprovedMinutes: previousMinutes, correctedApprovedMinutes: correctedMinutes, reason: note }),
+        },
+      });
+      return { success: true, message: "Approved overtime corrected", request: updated };
+    });
+
+    if (request.employee?.userId) {
+      try {
+        await notificationDelivery.create({
+          data: {
+            organizationId,
+            userId: request.employee.userId,
+            title: "Approved overtime corrected",
+            message: `Your approved overtime was corrected from ${previousMinutes} to ${correctedMinutes} minutes. Reason: ${note}`,
+            type: "OVERTIME",
+          },
+        });
+      } catch (error) {
+        console.warn("[OvertimeNotification] Dispatch failed:", error.message);
+      }
+    }
+    webhookService.dispatch(organizationId, "attendance.updated", {
+      overtimeRequestId: requestId,
+      employeeId: request.employeeId,
+      status: "APPROVED",
+      previousApprovedMinutes: previousMinutes,
+      approvedMinutes: correctedMinutes,
+      corrected: true,
+    }).catch((error) => console.warn("[OvertimeNotification:Webhook] Dispatch failed:", error.message));
+    return result;
+  }
+
   /**
    * Get all overtime requests for the organization (admin/manager view)
    */

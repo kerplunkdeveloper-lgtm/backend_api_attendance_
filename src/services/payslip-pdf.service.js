@@ -135,14 +135,18 @@ async function generatePayslipPdf(details) {
 
     doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff");
     const address = details.organization?.address || "Corporate Campus";
-    text(address, orgX, 42, { width: headerLeftW - (orgX - L), ellipsis: true });
+    // Allow up to two address lines, then place the tax id below whatever
+    // height the address really used so the two can never overlap.
+    const addrW = headerLeftW - (orgX - L);
+    const addrH = Math.min(doc.heightOfString(address, { width: addrW }), 22);
+    text(address, orgX, 42, { width: addrW, height: 22, lineBreak: true, ellipsis: true });
 
     if (details.organization?.taxIdentifierValue) {
       text(
         `${details.organization.taxIdentifierLabel || "Tax ID"}: ${details.organization.taxIdentifierValue}`,
         orgX,
-        56,
-        { width: headerLeftW - (orgX - L), ellipsis: true }
+        42 + addrH + 4,
+        { width: addrW, ellipsis: true }
       );
     }
 
@@ -163,9 +167,13 @@ async function generatePayslipPdf(details) {
     const pillBg = isPaid ? C.successBg : "#fef3c7";
     const pillTextColor = isPaid ? C.success : "#d97706";
 
-    doc.roundedRect(R - 90, curY, 90, 18, 9).fill(pillBg);
-    doc.font("Helvetica-Bold").fontSize(8).fillColor(pillTextColor);
-    text(status, R - 90, curY + 4, { width: 90, align: "center", characterSpacing: 1 });
+    // Size the pill to its label (e.g. "PENDING APPROVAL") instead of a fixed width.
+    const statusLabel = status.replace(/_/g, " ");
+    doc.font("Helvetica-Bold").fontSize(8);
+    const pillW = Math.ceil(doc.widthOfString(statusLabel, { characterSpacing: 0.8 })) + 24;
+    doc.roundedRect(R - pillW, curY, pillW, 18, 9).fill(pillBg);
+    doc.fillColor(pillTextColor);
+    text(statusLabel, R - pillW, curY + 5, { width: pillW, align: "center", characterSpacing: 0.8 });
 
     doc.font("Helvetica").fontSize(8.5).fillColor(C.muted);
     text(
@@ -361,7 +369,9 @@ async function generatePayslipPdf(details) {
     doc.roundedRect(L, curY, W, netH, 8).fill(C.primary);
 
     doc.font("Helvetica-Bold").fontSize(8).fillColor("#c7d2fe");
-    text("NET TAKE-HOME SALARY DISBURSED", L + 16, curY + 10, { characterSpacing: 1 });
+    // Short label: the long wording ran into the amount-in-words column, and
+    // "DISBURSED" was wrong for payslips that are still pending approval.
+    text("NET TAKE-HOME PAY", L + 16, curY + 10, { characterSpacing: 0.8 });
 
     const netSalary = details.totals?.netSalary ?? 0;
     doc.font("Helvetica-Bold").fontSize(18).fillColor("#ffffff");
@@ -410,7 +420,7 @@ async function generatePayslipPdf(details) {
 
     const explLine2 = `• Leave Deduction (Loss of Pay): ${lopDays} unpaid days = ${formatInr(lopDed)}. Hour/Permission Deduction: ${formatInr(permDed)}. Late Marks: ${formatInr(lateDed)}.`;
     text(`${explLine2} Short Hours: ${formatInr(shortfallDed)}.`, L + 10, curY + 31, { width: W - 20, ellipsis: true });
-    const halfDayRule = halfDayMode === "PRO_RATA_HOURS" ? "actual hours worked" : "50% of the daily rate";
+    const halfDayRule = halfDayMode === "PRO_RATA_HOURS" ? "actual hours worked" : "50% of the daily rate (hours worked only, if below the half-day minimum)";
     text(`• Half-day rule: ${halfDayRule}; half-day deduction: ${formatInr(halfDayDed)}.`, L + 10, curY + 43, { width: W - 20, ellipsis: true });
     text(`• Break: ${breakMethod} (${formatInr(details.attendance?.breakDeduction || 0)}). Lunch: ${lunchMethod} (${formatInr(details.attendance?.lunchDeduction || 0)}).`, L + 10, curY + 55, { width: W - 20, ellipsis: true });
 
@@ -437,6 +447,108 @@ async function generatePayslipPdf(details) {
     text(sigName, sigX, curY + 40, { width: 140, align: "center", ellipsis: true });
     doc.font("Helvetica").fontSize(7).fillColor(C.muted);
     text(sigTitle, sigX, curY + 51, { width: 140, align: "center", ellipsis: true });
+
+    // ── 9. Attendance & Punch Log (separate page) ────────────────────
+    // One row per payroll day so the employee can reconcile every deduction
+    // with the punch times it came from.
+    const dailyRows = Array.isArray(details.dailyPayroll) ? details.dailyPayroll : [];
+    if (showAttendance && dailyRows.length > 0) {
+      const IST = "Asia/Kolkata";
+      const fmtTime = (value) => {
+        if (!value) return "—";
+        const d = new Date(value);
+        return Number.isNaN(d.getTime())
+          ? "—"
+          : d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: IST }).toUpperCase();
+      };
+      const fmtDay = (key) => {
+        const d = new Date(`${String(key).slice(0, 10)}T00:00:00Z`);
+        return Number.isNaN(d.getTime()) ? String(key) : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", weekday: "short", timeZone: "UTC" });
+      };
+      const hm = (minutes) => {
+        const m = Math.max(0, Math.round(Number(minutes) || 0));
+        return m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : "—";
+      };
+      const amt = (v) => (Number(v) > 0 ? Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—");
+      const statusStyle = (s) => {
+        const k = String(s || "");
+        if (k === "PRESENT" || k === "WORK_FROM_HOME" || k === "PAID_LEAVE" || k === "PAID_HALF_DAY_LEAVE") return C.success;
+        if (k === "LATE" || k === "SHORT_HOURS") return "#d97706";
+        if (k === "ABSENT" || k === "HALF_DAY" || k.includes("UNPAID")) return C.danger;
+        return C.muted; // holidays, week-offs, company leave, open day
+      };
+
+      const cols = [
+        { key: "date", label: "DATE", w: 70, align: "left" },
+        { key: "status", label: "STATUS", w: 84, align: "left" },
+        { key: "in", label: "PUNCH IN", w: 54, align: "right" },
+        { key: "out", label: "PUNCH OUT", w: 54, align: "right" },
+        { key: "worked", label: "WORKED", w: 50, align: "right" },
+        { key: "pause", label: "BREAKS", w: 50, align: "right" },
+        { key: "late", label: "LATE", w: 40, align: "right" },
+        { key: "short", label: "SHORT", w: 40, align: "right" },
+        { key: "ot", label: "OT", w: 34, align: "right" },
+        { key: "ded", label: "DEDUCTION", w: 47, align: "right" },
+      ];
+      const tableW2 = cols.reduce((s, c) => s + c.w, 0);
+      const offsets = [];
+      cols.reduce((x, c) => { offsets.push(x); return x + c.w; }, L);
+
+      const drawLogHeader = (first) => {
+        doc.addPage();
+        doc.rect(0, 0, PAGE_W, 54).fill(C.primary);
+        doc.font("Helvetica-Bold").fontSize(13).fillColor("#ffffff");
+        text("ATTENDANCE & PUNCH LOG", L, 14, { width: W - 190 });
+        doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff");
+        text(`${details.employee?.name || "Employee"} · ${details.employee?.employeeCode || ""}`, L, 33, { width: W - 190, ellipsis: true });
+        text(details.period?.periodLabel || "", R - 180, 16, { width: 180, align: "right" });
+        text(`Ref: ${details.referenceNo || ""}${first ? "" : " (cont.)"}`, R - 180, 33, { width: 180, align: "right", ellipsis: true });
+        let y = 68;
+        doc.rect(L, y, tableW2, 20).fill(C.softBg);
+        doc.font("Helvetica-Bold").fontSize(6.5).fillColor(C.muted);
+        cols.forEach((c, i) => text(c.label, offsets[i] + 4, y + 7, { width: c.w - 8, align: c.align }));
+        return y + 20;
+      };
+
+      let y = drawLogHeader(true);
+      const rowH = 17;
+      const totals = { worked: 0, pause: 0, late: 0, short: 0, ot: 0, ded: 0 };
+      dailyRows.forEach((row, idx) => {
+        if (y + rowH > PAGE_H - 70) y = drawLogHeader(false);
+        const ded = Number(row.lopDeduction || 0) + Number(row.lateDeduction || 0) + Number(row.hoursShortfallDeduction || 0) + Number(row.pauseDeduction || 0);
+        const pauseMin = Number(row.breakMinutes || 0) + Number(row.lunchMinutes || 0);
+        totals.worked += Number(row.workingMinutes || 0);
+        totals.pause += pauseMin;
+        totals.late += Number(row.lateMinutes || 0);
+        totals.short += Number(row.shortfallMinutes || 0);
+        totals.ot += Number(row.overtimeMinutes || 0);
+        totals.ded += ded;
+        if (idx % 2 === 1) doc.rect(L, y, tableW2, rowH).fill("#fafbfd");
+        const label = String(row.status || "").replace(/_/g, " ");
+        const cells = {
+          date: fmtDay(row.date), status: label, in: fmtTime(row.punchIn), out: fmtTime(row.punchOut),
+          worked: hm(row.workingMinutes), pause: hm(pauseMin), late: hm(row.lateMinutes), short: hm(row.shortfallMinutes),
+          ot: hm(row.overtimeMinutes), ded: amt(ded),
+        };
+        cols.forEach((c, i) => {
+          const isStatus = c.key === "status";
+          doc.font(isStatus || c.key === "ded" ? "Helvetica-Bold" : "Helvetica").fontSize(7)
+            .fillColor(isStatus ? statusStyle(row.status) : c.key === "ded" && ded > 0 ? C.danger : C.body);
+          text(cells[c.key], offsets[i] + 4, y + 5, { width: c.w - 8, align: c.align, ellipsis: true });
+        });
+        doc.moveTo(L, y + rowH).lineTo(L + tableW2, y + rowH).lineWidth(0.4).strokeColor(C.border).stroke();
+        y += rowH;
+      });
+
+      if (y + 26 > PAGE_H - 50) y = drawLogHeader(false);
+      doc.rect(L, y + 4, tableW2, 22).fill(C.softBg);
+      doc.font("Helvetica-Bold").fontSize(7.5).fillColor(C.ink);
+      text("TOTAL", offsets[0] + 4, y + 11, { width: cols[0].w + cols[1].w + cols[2].w + cols[3].w - 8 });
+      const tv = { worked: hm(totals.worked), pause: hm(totals.pause), late: hm(totals.late), short: hm(totals.short), ot: hm(totals.ot), ded: amt(totals.ded) };
+      cols.forEach((c, i) => { if (tv[c.key] !== undefined) text(tv[c.key], offsets[i] + 4, y + 11, { width: c.w - 8, align: "right", ellipsis: true }); });
+      doc.font("Helvetica").fontSize(6.5).fillColor(C.muted);
+      text("Times are shown in IST. DEDUCTION = loss of pay + late + short hours + extra break/lunch for that day.", L, y + 34, { width: W });
+    }
 
     doc.end();
   });

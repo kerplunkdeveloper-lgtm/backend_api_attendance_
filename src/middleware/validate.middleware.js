@@ -276,6 +276,13 @@ const schemas = {
         .optional(),
     })
     .strict(),
+
+  correctOvertimeApproval: z
+    .object({
+      approvedMinutes: z.coerce.number().int().min(0).max(24 * 60),
+      reviewNote: z.string().trim().min(3).max(1000),
+    })
+    .strict(),
 };
 
 module.exports = {
