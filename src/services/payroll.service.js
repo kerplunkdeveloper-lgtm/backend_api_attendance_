@@ -132,7 +132,7 @@ const productiveMinutesForShift = (shift) => {
 };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE" }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240 }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -199,10 +199,21 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       }
     }
 
+    // Pay for the hours actually worked, as a share of the shift target.
+    const proRataHalfDayDeduction = round2(Number(dailyRate || 0) * Math.max(0, 1 - Math.min(recordedWorkingMinutes, requiredProductiveMinutes) / requiredProductiveMinutes));
+    const flatHalfDayDeduction = round2(Number(dailyRate || 0) * 0.5);
+    // A HALF_DAY row is set by HR/admin and normally pays the flat 50%. But when the
+    // employee did punch in and out and worked less than the half-day threshold, the
+    // flat rate would pay more than the hours worked, so pay the hours worked instead.
+    // A half day recorded with no punches keeps the flat 50% (no hours to go by).
+    const workedBelowHalfDay = Boolean(attendance?.checkIn && attendance?.checkOut)
+      && recordedWorkingMinutes < Number(halfDayThresholdMinutes || 0);
     const halfDayDeduction = category === "HALF_DAY"
       ? halfDaySalaryMode === "PRO_RATA_HOURS"
-        ? round2(Number(dailyRate || 0) * Math.max(0, 1 - Math.min(recordedWorkingMinutes, requiredProductiveMinutes) / requiredProductiveMinutes))
-        : round2(Number(dailyRate || 0) * 0.5)
+        ? proRataHalfDayDeduction
+        : workedBelowHalfDay
+          ? Math.max(flatHalfDayDeduction, proRataHalfDayDeduction)
+          : flatHalfDayDeduction
       : 0;
     const lopDeduction = category === "HALF_DAY" ? halfDayDeduction : dailyRate * lopDays;
     const approvedSessionMinutes = Number(approvedOvertimeByKey?.get(dateKey) || 0);
@@ -724,6 +735,7 @@ class PayrollService {
       lateDeductionPercent,
       pausePolicy: policy,
       halfDaySalaryMode: policy.halfDaySalaryMode,
+      halfDayThresholdMinutes: policy.halfDayThresholdMinutes ?? 240,
       allowedBreakMinutes: employee.shift?.breakIncluded === false ? 0 : Number(employee.shift?.breakMinutes || 0),
       allowedLunchMinutes: employee.shift?.lunchIncluded === false ? 0 : Number(employee.shift?.lunchMinutes || 0),
       pauseHourlyRate,

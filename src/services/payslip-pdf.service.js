@@ -420,7 +420,7 @@ async function generatePayslipPdf(details) {
 
     const explLine2 = `• Leave Deduction (Loss of Pay): ${lopDays} unpaid days = ${formatInr(lopDed)}. Hour/Permission Deduction: ${formatInr(permDed)}. Late Marks: ${formatInr(lateDed)}.`;
     text(`${explLine2} Short Hours: ${formatInr(shortfallDed)}.`, L + 10, curY + 31, { width: W - 20, ellipsis: true });
-    const halfDayRule = halfDayMode === "PRO_RATA_HOURS" ? "actual hours worked" : "50% of the daily rate";
+    const halfDayRule = halfDayMode === "PRO_RATA_HOURS" ? "actual hours worked" : "50% of the daily rate (hours worked only, if below the half-day minimum)";
     text(`• Half-day rule: ${halfDayRule}; half-day deduction: ${formatInr(halfDayDed)}.`, L + 10, curY + 43, { width: W - 20, ellipsis: true });
     text(`• Break: ${breakMethod} (${formatInr(details.attendance?.breakDeduction || 0)}). Lunch: ${lunchMethod} (${formatInr(details.attendance?.lunchDeduction || 0)}).`, L + 10, curY + 55, { width: W - 20, ellipsis: true });
 
