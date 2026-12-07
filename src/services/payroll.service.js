@@ -149,6 +149,9 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     let category = "ABSENT";
     let lopDays = 0;
     let note = "No attendance recorded";
+    // True while today's (or the working half's) pay is still waiting for a punch.
+    let awaitingPunch = false;
+    let halfLeaveWorked = false;
 
     if (weekOff) { category = "WEEK_OFF"; lopDays = 0; note = "Weekly off"; }
     else if (companyLeave && !hasWorkedAttendance) {
@@ -161,6 +164,10 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     else if (halfDayLeaveByKey.has(dateKey)) {
       if (halfDayLeaveByKey.get(dateKey)) { category = "PAID_HALF_DAY_LEAVE"; note = "Approved paid half-day leave"; }
       else { category = "UNPAID_HALF_DAY_LEAVE"; lopDays = 0.5; note = "Approved unpaid half-day leave"; }
+      // The leave covers only one half. The other half is paid only if worked.
+      halfLeaveWorked = hasWorkedAttendance;
+      if (!halfLeaveWorked && dateKey === todayKey) { awaitingPunch = true; note += "; other half not punched yet"; }
+      else if (!halfLeaveWorked) { lopDays += 0.5; note += "; other half absent"; }
     }
     else if (attendance?.status === "PRESENT" || attendance?.status === "WORK_FROM_HOME" || attendance?.status === "SHORT_HOURS") { category = attendance.status; note = attendance.status === "SHORT_HOURS" ? "Short working hours" : "Present"; }
     else if (attendance?.status === "LATE") { category = "LATE"; note = `${Number(attendance.lateMinutes || 0)} late minutes`; }
@@ -169,9 +176,10 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       if (unpaidLeaveKeys.has(dateKey)) { category = "UNPAID_LEAVE"; lopDays = 1; note = "Approved unpaid leave"; }
       else { category = "PAID_LEAVE"; note = "Approved paid leave"; }
     } else if (!attendance && dateKey === todayKey) {
-      category = "OPEN"; lopDays = 0; note = "Today is still in progress";
+      category = "OPEN"; lopDays = 0; note = "Today is still in progress"; awaitingPunch = true;
     } else {
       lopDays = 1;
+      if (attendance?.missingPunchOut) note = "Punched in but did not punch out";
     }
 
     // Attendance status can be stale when a punch is corrected after the
@@ -221,17 +229,19 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     // payable by itself. Only approved OT sessions may increase earnings.
     const overtimeMinutes = (attendanceOvertimeAllowed ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
-    // A half-day leave already settles the attendance impact through lopDays
-    // (0.5 for unpaid leave). Do not charge the same missing hours again as a
-    // short-hours deduction when the employee has a partial attendance row.
-    const hasHalfDayLeave = halfDayLeaveByKey.has(dateKey);
-    const isWorkedDay = !hasHalfDayLeave && ["PRESENT", "LATE", "WORK_FROM_HOME", "SHORT_HOURS"].includes(attendance?.status);
+    // On a half-day leave only the working half has an hours target, so the
+    // leave half is never charged again as short hours. A half day marked
+    // without punches has no hours to measure.
+    const isWorkedDay = halfDayLeaveByKey.has(dateKey)
+      ? halfLeaveWorked && Boolean(attendance?.checkIn) && attendance.status !== "HALF_DAY"
+      : ["PRESENT", "LATE", "WORK_FROM_HOME", "SHORT_HOURS"].includes(attendance?.status);
+    const dayTargetMinutes = halfDayLeaveByKey.has(dateKey) ? requiredProductiveMinutes / 2 : requiredProductiveMinutes;
     const workingMinutes = Number(attendance?.workingMinutes || 0);
     // Approved permission is an authorised absence during the shift, so it
     // reduces the productive minutes expected for that day. This prevents an
     // approved evening permission from becoming a salary shortfall.
-    const approvedPermissionMinutes = Math.min(requiredProductiveMinutes, Number(permissionMinutesByKey.get(dateKey) || 0));
-    const adjustedRequiredProductiveMinutes = Math.max(0, requiredProductiveMinutes - approvedPermissionMinutes);
+    const approvedPermissionMinutes = Math.min(dayTargetMinutes, Number(permissionMinutesByKey.get(dateKey) || 0));
+    const adjustedRequiredProductiveMinutes = Math.max(0, dayTargetMinutes - approvedPermissionMinutes);
     // Only a completed attendance record is eligible. This avoids charging a
     // live/open session whose final pause duration is not known yet.
     const pauseClosed = Boolean(attendance?.checkIn && attendance?.checkOut);
@@ -277,6 +287,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       lunchAmount: lunchPause.amount,
       cap: pausePolicy.maxPauseDeductionPerDay,
     });
+    const unpunchedPay = awaitingPunch ? dailyRate * (category === "OPEN" ? 1 : 0.5) : 0;
     rows.push({
       date: dateKey,
       status: category,
@@ -315,7 +326,8 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       halfDaySalaryMode: category === "HALF_DAY" ? halfDaySalaryMode : null,
       lateDeductionDays,
       lateDeduction: round2(lateDeduction),
-      earnedSalary: round2(Math.max(0, dailyRate - lopDeduction - lateDeduction - hoursShortfallDeduction - pauseDeduction.pauseDeduction + overtimePay)),
+      // Pay not yet punched for is not shown as earned, but is not deducted either.
+      earnedSalary: round2(Math.max(0, dailyRate - lopDeduction - unpunchedPay - lateDeduction - hoursShortfallDeduction - pauseDeduction.pauseDeduction + overtimePay)),
     });
   }
   return rows;
@@ -559,7 +571,7 @@ class PayrollService {
       where: { id: employeeId, organizationId },
       include: {
         salaryStructure: true,
-        shift: { select: { workingDays: true, startTime: true, endTime: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true, totalWorkingMinutes: true } },
+        shift: { select: { workingDays: true, startTime: true, endTime: true, flexiblePunching: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true, totalWorkingMinutes: true } },
         user: { select: { email: true } },
       },
     });
@@ -620,13 +632,30 @@ class PayrollService {
     const todayKey = toIsoKey(todayDate);
 
     // Attendance rows for the cycle, and the per-day status they record
-    const attendances = await prisma.attendance.findMany({
+    const storedAttendances = await prisma.attendance.findMany({
       where: {
         employeeId,
         organizationId,
         date: { gte: payrollPeriod.start, lte: payrollPeriod.end },
       },
     });
+    // A past day with a punch-in but no punch-out is not a worked day: no hours
+    // were recorded, so it is an absence (not "late" plus a full-day short-hours
+    // charge on top). The nightly marker converts these rows, but a day it missed
+    // would otherwise stay LATE/PRESENT here. Flexible and overnight shifts can
+    // legitimately span midnight, so they are left alone, as is today's open session.
+    const shiftForOpenSessions = employee.shift;
+    const overnightShift = Boolean(shiftForOpenSessions?.startTime && shiftForOpenSessions?.endTime && shiftForOpenSessions.endTime <= shiftForOpenSessions.startTime);
+    const openSessionIsAbsence = !shiftForOpenSessions?.flexiblePunching && !overnightShift;
+    const attendances = storedAttendances.map((att) => (
+      openSessionIsAbsence
+        && att.checkIn && !att.checkOut
+        && toIsoKey(att.date) < todayKey
+        && ["PRESENT", "LATE", "SHORT_HOURS"].includes(att.status)
+        && !att.wfhNote?.startsWith("SHOOT:")
+        ? { ...att, status: "ABSENT", workingMinutes: 0, overtimeMinutes: 0, lateMinutes: 0, missingPunchOut: true }
+        : att
+    ));
     const attendanceStatusByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att.status]));
     const attendanceByKey = new Map(attendances.map((att) => [toIsoKey(att.date), att]));
     // Overtime session timestamps are additive columns. During a rolling

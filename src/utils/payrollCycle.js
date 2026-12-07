@@ -135,6 +135,9 @@ const classifyPayrollDays = ({
     } else if (halfDayLeaveByKey.has(key)) {
       if (halfDayLeaveByKey.get(key)) result.paidLeaveDays += 0.5;
       else result.unpaidLeaveDays += 0.5;
+      // The other half: present if worked, loss of pay once the day has passed.
+      if (hasWorkedAttendance) result.presentDays += 0.5;
+      else if (key !== todayKey) result.unpaidLeaveDays += 0.5;
     } else if (status === "PRESENT" || status === "WORK_FROM_HOME" || status === "SHORT_HOURS") {
       result.presentDays += 1;
     } else if (status === "LATE") {

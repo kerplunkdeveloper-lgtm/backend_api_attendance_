@@ -224,3 +224,40 @@ test("a half day recorded without punches keeps the flat 50%", () => {
   assert.equal(row.halfDayDeduction, 500);
   assert.equal(row.earnedSalary, 500);
 });
+
+const halfLeaveRow = ({ attendance, paid = false, todayKey = "2026-01-06" }) => payroll.buildDailyPayrollLedger({
+  period: { start: new Date("2026-01-05T00:00:00Z"), end: new Date("2026-01-05T00:00:00Z") },
+  asOf: new Date("2026-01-05T00:00:00Z"),
+  workingDays: new Set([1]),
+  holidayKeys: new Set(),
+  attendanceByKey: new Map(attendance ? [["2026-01-05", attendance]] : []),
+  approvedOvertimeByKey: new Map(),
+  unpaidLeaveKeys: new Set(),
+  halfDayLeaveByKey: new Map([["2026-01-05", paid]]),
+  companyLeaveByKey: new Map(),
+  todayKey,
+  dailyRate: 1000,
+  hourlyRate: 125,
+  requiredProductiveMinutes: 480,
+})[0];
+
+const punched = (workingMinutes) => ({ status: "PRESENT", checkIn: new Date(), checkOut: new Date(), workingMinutes });
+
+test("half-day leave: nothing is earned for the other half before a punch", () => {
+  const row = halfLeaveRow({ todayKey: "2026-01-05" });
+  assert.equal(row.earnedSalary, 0);
+  assert.equal(row.lopDeduction, 500);
+  assert.equal(halfLeaveRow({ todayKey: "2026-01-05", paid: true }).earnedSalary, 500);
+});
+
+test("half-day leave: the other half is earned by punching", () => {
+  assert.equal(halfLeaveRow({ attendance: punched(240) }).earnedSalary, 500);
+  assert.equal(halfLeaveRow({ attendance: punched(120) }).earnedSalary, 250);
+  assert.equal(halfLeaveRow({ attendance: punched(240), paid: true }).earnedSalary, 1000);
+});
+
+test("half-day leave: a past day with no punch loses the other half", () => {
+  assert.equal(halfLeaveRow({}).lopDeduction, 1000);
+  assert.equal(halfLeaveRow({}).earnedSalary, 0);
+  assert.equal(halfLeaveRow({ paid: true }).earnedSalary, 500);
+});
