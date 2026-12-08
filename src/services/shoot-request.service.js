@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const notificationDelivery = require("./notification-delivery.service");
 const { visibleToReviewer } = require("../utils/approvalChain");
 const notificationService = require("./notification.service");
+const auditService = require("./audit.service");
 const SHOOT_REVIEWER_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const assertShootReviewer = (role) => { if (!SHOOT_REVIEWER_ROLES.includes(role)) throw fail("Only HR, managers or admins can review shoot requests.", 403); };
 const { parsePagination } = require("../utils/pagination");
@@ -14,6 +15,7 @@ const clean = (value, max = MAX) => String(value || "").trim().slice(0, max);
 const getShootDate = async (organizationId, value) => { const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { timezone: true } }); return getLocalDateOnly(value, org?.timezone || DEFAULT_TIMEZONE); };
 const dateLabel = (date) => new Date(date).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
 const notify = async (organizationId, userIds, title, message, type = "ATTENDANCE") => { const ids = [...new Set((userIds || []).filter(Boolean))]; if (!ids.length) return; try { const result = await notificationDelivery.createMany({ data: ids.map((userId) => ({ organizationId, userId, title, message, type })) }); if (type !== "APPROVAL") return; } catch (err) { console.warn("[ShootRequest] notification failed:", err.message); } };
+const audit = (organizationId, userId, action, request, eventType) => auditService.logAction({ organizationId, userId, action, entity: "SHOOT_REQUEST", entityId: request.id, employeeId: request.employeeId, eventType, details: { shootName: request.shootName } });
 class ShootRequestService {
   async create(userId, organizationId, body = {}) {
     const date = await getShootDate(organizationId, new Date(body.date));
@@ -22,6 +24,7 @@ class ShootRequestService {
     const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.startTime || "")) ? String(body.startTime) : "00:00";
     const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.endTime || "")) ? String(body.endTime) : "23:59";
     if (!shootName || !location) throw fail("Shoot name and location are required.");
+    if (endTime <= startTime) throw fail("Shoot end time must be after start time.");
     const requester = await prisma.employee.findFirst({ where: { userId, organizationId, deletedAt: null }, include: { user: { select: { role: true } } } });
     if (!requester) throw fail("Active employee profile not found.", 404);
     const requestedIds = Array.isArray(body.employeeIds) ? [...new Set(body.employeeIds.map(String).filter(Boolean))] : [requester.id];
@@ -104,6 +107,7 @@ class ShootRequestService {
     if (request.employee?.userId === reviewerUserId) throw fail("You cannot approve your own request.", 403);
     assertShootReviewer(reviewerRole);
     const updated = await prisma.shootRequest.update({ where: { id }, data: { status: body.status, reviewedBy: reviewerUserId, reviewNote: clean(body.reviewNote), reviewedAt: new Date() } });
+    await audit(organizationId, reviewerUserId, body.status === "APPROVED" ? "APPROVE" : "REJECT", request, `SHOOT_REQUEST_${body.status}`);
     const participantUserIds = request.participants.map((p) => p.employee?.userId);
     await notify(organizationId, participantUserIds, body.status === "APPROVED" ? "Shoot request approved" : "Shoot request rejected", body.status === "APPROVED" ? `Your shoot request is approved for ${dateLabel(request.date)}. Select Shoot when punching in on that date.` : `Your shoot request was rejected.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`);
     return updated;
@@ -137,6 +141,7 @@ class ShootRequestService {
     assertShootReviewer(reviewerRole);
     const approved = body.status === "APPROVED";
     const updated = await prisma.shootRequest.update({ where: { id }, data: approved ? { status: "CANCELLED", reviewedBy: reviewerUserId, reviewNote: clean(body.reviewNote) || "Cancellation approved", reviewedAt: new Date(), cancellationRequested: false, cancellationReviewNote: clean(body.reviewNote) } : { cancellationRequested: false, cancellationReviewNote: clean(body.reviewNote) } });
+    await audit(organizationId, reviewerUserId, approved ? "APPROVE" : "REJECT", request, `SHOOT_CANCELLATION_${body.status}`);
     await notify(organizationId, request.participants.map((p) => p.employee?.userId), approved ? "Shoot cancellation approved" : "Shoot cancellation rejected", approved ? `The shoot request for ${dateLabel(request.date)} was cancelled.` : `Your shoot cancellation request was rejected.${body.reviewNote ? ` ${body.reviewNote}` : ""}`);
     return updated;
   }

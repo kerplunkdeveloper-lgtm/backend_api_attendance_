@@ -7,7 +7,7 @@ router.post("/", controller.create);
 router.patch("/:id", controller.update);
 router.get("/participants", controller.participants);
 router.get("/my", controller.mine);
-const reviewers = authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR");
+const reviewers = authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR");
 router.get("/", reviewers, controller.list);
 router.post("/:id/cancel", controller.cancel);
 router.post("/:id/cancel-review", reviewers, controller.reviewCancellation);

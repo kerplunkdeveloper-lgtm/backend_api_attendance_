@@ -52,4 +52,17 @@ router.get(
   }
 );
 
+// 3. Break / lunch overrun report
+router.get(
+  "/pause-overrun",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  async (req, res) => {
+    try {
+      return res.json(await reportService.getPauseOverrunReport(req.user.organizationId, req.query.month, req.query.year));
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ success: false, message: err.message });
+    }
+  }
+);
+
 module.exports = router;

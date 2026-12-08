@@ -24,6 +24,7 @@ const { assertPunchTimestamp } = require("../utils/punchTime");
 const { parsePagination } = require("../utils/pagination");
 const { resolvePunchLocation } = require("../utils/reverseGeocode");
 const shootRequestService = require("./shoot-request.service");
+const correctionLogService = require("./correction-log.service");
 const notificationService = require("./notification.service");
 const deviceService = require("./device.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
@@ -777,7 +778,9 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
   // Keep the selected work mode alongside the optional note. The attendance
   // table has one legacy wfhNote field, so a stable prefix prevents Travel and
   // Client Visit from being mistaken for Remote/WFH in downstream views.
-  const cleanNote = String(note || punchNote || "").trim();
+  const cleanNote = workMode === "SHOOT" && approvedShoot
+    ? `${approvedShoot.shootName} @ ${approvedShoot.location}${String(note || "").trim() ? ` · ${String(note).trim()}` : ""}`
+    : String(note || punchNote || "").trim();
   const formattedNote = workMode === "OFFICE"
     ? (cleanNote || null)
     : `${workMode}: ${cleanNote}`.trim();
@@ -1674,7 +1677,7 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
   const existingAttendance = prisma.attendance?.findUnique
     ? await prisma.attendance.findUnique({
         where: { employeeId_date: { employeeId, date: targetDate } },
-        select: { breakMinutes: true, lunchMinutes: true },
+        select: { breakMinutes: true, lunchMinutes: true, status: true, checkIn: true, checkOut: true },
       })
     : null;
   const existingBreakMinutes = Number(existingAttendance?.breakMinutes || 0);
@@ -1827,7 +1830,9 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         action: "UPDATE",
         entity: "ATTENDANCE",
         entityId: record.id,
-        details: `Admin manually marked attendance as ${attendanceStatus} for employee ${employeeId} on ${date}. Reason: ${reason || "N/A"}`,
+        employeeId,
+        eventType: "ADMIN_CORRECTION",
+        details: `Admin manually marked attendance as ${attendanceStatus} on ${date}. ${correctionLogService.describeChange(existingAttendance, record, timezone)}. Reason: ${reason || "N/A"}`,
       },
     });
 
@@ -2446,6 +2451,44 @@ const getBranchSummary = async (organizationId) => {
   return { success: true, date: date.toISOString().split("T")[0], timezone, branches: list, totals };
 };
 
+// Approved shoots are attached to the log by employee + date. Hours come from
+// the settlement (HR-approved value first); a rejected settlement is ignored.
+const withApprovedShoots = async (organizationId, rows) => {
+  if (!rows.length || !prisma.shootRequest?.findMany) return rows;
+  const key = (employeeId, date) => `${employeeId}:${new Date(date).toISOString().slice(0, 10)}`;
+  const employeeIds = [...new Set(rows.map((row) => row.employeeId))];
+  const dates = [...new Set(rows.map((row) => new Date(row.date).getTime()))].map((time) => new Date(time));
+  const shoots = await prisma.shootRequest.findMany({
+    where: { organizationId, status: "APPROVED", date: { in: dates }, participants: { some: { employeeId: { in: employeeIds } } } },
+    select: {
+      id: true, date: true, shootName: true, location: true,
+      participants: { select: { employeeId: true } },
+      settlements: { select: { employeeId: true, status: true, shootMinutes: true, approvedShootMinutes: true } },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!shoots?.length) return rows;
+  const byDay = new Map();
+  for (const shoot of shoots) {
+    for (const { employeeId } of shoot.participants) {
+      const settlement = shoot.settlements.find((item) => item.employeeId === employeeId && item.status !== "REJECTED");
+      const dayKey = key(employeeId, shoot.date);
+      if (!byDay.has(dayKey)) byDay.set(dayKey, []);
+      byDay.get(dayKey).push({
+        id: shoot.id,
+        shootName: shoot.shootName,
+        location: shoot.location,
+        minutes: settlement ? settlement.approvedShootMinutes ?? settlement.shootMinutes : null,
+        settlementStatus: settlement?.status || null,
+      });
+    }
+  }
+  return rows.map((row) => {
+    const dayShoots = byDay.get(key(row.employeeId, row.date));
+    return dayShoots ? { ...row, shoots: dayShoots } : row;
+  });
+};
+
 const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, branchId, departmentId, from, to, status, page = 1, limit = 20 }) => {
   const where = { organizationId, employee: { user: workforceUserFilter } };
   const teamRoles = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
@@ -2760,7 +2803,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
       return presentAttendanceEmployeeImage(holiday && row.status !== "HOLIDAY" ? { ...row, holidayName: holiday.holidayName, holidayType: holiday.holidayType } : row);
     });
   combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  const paged = needsVirtualRows ? combined.slice(skip, skip + take) : combined;
+  const paged = await withApprovedShoots(organizationId, needsVirtualRows ? combined.slice(skip, skip + take) : combined);
   // Count only the virtual rows that were actually appended above.
   const combinedTotal = total + (addAbsent ? virtualAbsent.length : 0) + (addHoliday ? virtualHoliday.length : 0) + (addWeekOff ? virtualWeekOff.length : 0);
   return {

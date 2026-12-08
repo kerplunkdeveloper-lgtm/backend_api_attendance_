@@ -212,6 +212,52 @@ class ReportService {
   /**
    * Monthly Attendance Summary Report by Employee
    */
+  /** Who ran over their break or lunch allowance in a month, worst first. */
+  async getPauseOverrunReport(organizationId, month, year) {
+    const m = Number(month);
+    const y = Number(year);
+    if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2200) {
+      const error = new Error("A valid month and year are required");
+      error.statusCode = 400;
+      throw error;
+    }
+    const rows = await prisma.attendance.findMany({
+      where: {
+        organizationId,
+        date: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) },
+        OR: [{ breakMinutes: { gt: 0 } }, { lunchMinutes: { gt: 0 } }],
+      },
+      select: {
+        employeeId: true,
+        breakMinutes: true,
+        lunchMinutes: true,
+        employee: { select: { firstName: true, lastName: true, employeeCode: true } },
+        shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
+      },
+    });
+    const byEmployee = new Map();
+    for (const row of rows) {
+      const over = (used, allowed, included) => (included === false || !(allowed > 0) ? 0 : Math.max(0, (used || 0) - allowed));
+      const extraBreak = over(row.breakMinutes, row.shift?.breakMinutes, row.shift?.breakIncluded);
+      const extraLunch = over(row.lunchMinutes, row.shift?.lunchMinutes, row.shift?.lunchIncluded);
+      if (!extraBreak && !extraLunch) continue;
+      const item = byEmployee.get(row.employeeId) || {
+        employeeId: row.employeeId,
+        name: `${row.employee.firstName} ${row.employee.lastName || ""}`.trim(),
+        employeeCode: row.employee.employeeCode,
+        days: 0,
+        extraBreakMinutes: 0,
+        extraLunchMinutes: 0,
+      };
+      item.days += 1;
+      item.extraBreakMinutes += extraBreak;
+      item.extraLunchMinutes += extraLunch;
+      byEmployee.set(row.employeeId, item);
+    }
+    const data = [...byEmployee.values()].sort((a, b) => (b.extraBreakMinutes + b.extraLunchMinutes) - (a.extraBreakMinutes + a.extraLunchMinutes));
+    return { success: true, month: m, year: y, data };
+  }
+
   async getMonthlyReport(organizationId, month, year) {
     const m = parseInt(month) || new Date().getMonth() + 1;
     const y = parseInt(year) || new Date().getFullYear();

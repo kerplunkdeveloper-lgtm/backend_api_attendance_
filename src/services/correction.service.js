@@ -5,6 +5,8 @@ const { evaluateAttendanceAgainstShift, calculateLateMinutes } = require("../uti
 const { getOrgDateOnly, getOrgTimezone, resolveShift } = require("./attendance.service");
 const { DEFAULT_TIMEZONE, isOvernightShift } = require("../utils/datetime");
 const notificationService = require("./notification.service");
+const auditService = require("./audit.service");
+const { describeChange } = require("./correction-log.service");
 
 const parseRequestedTimestamp = (value, fieldName) => {
   if (value === undefined || value === null || value === "") return null;
@@ -309,6 +311,11 @@ class CorrectionService {
       await assertPayrollMonthUnlocked(organizationId, correction.date);
     }
 
+    // Read before the approval overwrites it, so the log can show old → new.
+    const previous = status === "APPROVED" && prisma.attendance?.findFirst
+      ? await prisma.attendance.findFirst({ where: { organizationId, employeeId: correction.employeeId, date: correction.date }, select: { status: true, checkIn: true, checkOut: true } })
+      : null;
+
     const reviewed = await prisma.$transaction(async (tx) => {
       // If approved, update target Attendance record
       if (status === "APPROVED") {
@@ -392,6 +399,19 @@ class CorrectionService {
       });
 
       return updated;
+    });
+
+    const day = correction.date.toISOString().slice(0, 10);
+    const change = status === "APPROVED" ? ` ${describeChange(previous, reviewed.attendance, await getOrgTimezone(organizationId))}.` : "";
+    await auditService.logAction({
+      organizationId,
+      userId: reviewerUserId,
+      action: status === "APPROVED" ? "APPROVE" : "REJECT",
+      entity: "ATTENDANCE",
+      entityId: reviewed.attendance?.id || correction.attendanceId,
+      employeeId: correction.employeeId,
+      eventType: `CORRECTION_${status}`,
+      details: `Correction request for ${day} ${status.toLowerCase()}.${change} Reason: ${correction.reason}${reviewNote ? `. Review note: ${reviewNote}` : ""}`,
     });
 
     // Tell the employee how it was decided.

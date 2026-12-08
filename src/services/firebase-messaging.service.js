@@ -26,7 +26,7 @@ const isInvalidTokenError = (error) => [
   "messaging/invalid-registration-token",
 ].includes(error?.code);
 
-const sendToUser = async ({ userId, title, message, notificationId, type }) => {
+const sendToUser = async ({ userId, title, message, notificationId, type, urgent = false }) => {
   if (!configured || !userId) return 0;
   const rows = await prisma.fcmToken.findMany({ where: { userId }, select: { id: true, token: true } });
   if (!rows.length) return 0;
@@ -36,6 +36,8 @@ const sendToUser = async ({ userId, title, message, notificationId, type }) => {
     notification: { title: title || "Clocked notification", body: message || "You have a new notification." },
     data: { notificationId: String(notificationId || ""), type: String(type || "SYSTEM"), url: "/dashboard" },
     webpush: {
+      // Urgent alerts stay on screen and vibrate until the person acts.
+      ...(urgent ? { headers: { Urgency: "high" }, notification: { requireInteraction: true, renotify: true, tag: "pause-overdue", vibrate: [400, 200, 400, 200, 400] } } : {}),
       fcmOptions: {
         link: new URL("/dashboard", process.env.FRONTEND_URL || "http://localhost:3000").toString(),
       },
