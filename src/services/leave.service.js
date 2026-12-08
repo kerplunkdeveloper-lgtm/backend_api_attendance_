@@ -97,6 +97,22 @@ const calendarMonthsInclusive = (from, to) => {
   return Math.max(0, (end.getUTCFullYear() - start.getUTCFullYear()) * 12 + end.getUTCMonth() - start.getUTCMonth() + 1);
 };
 
+/**
+ * Paid leave and permissions open on a month start: the 1st on or after the day
+ * probation ends. Without probation they open on the joining date.
+ */
+const probationEligibleFrom = (joinedAt, probationMonths) => {
+  const joined = new Date(joinedAt);
+  const year = joined.getUTCFullYear();
+  const month = joined.getUTCMonth();
+  const day = joined.getUTCDate();
+  if (!probationMonths) return new Date(Date.UTC(year, month, day));
+  // Clamp short months: 30 Nov + 3 months ends on the last day of February.
+  const endMonth = month + probationMonths;
+  const endDay = Math.min(day, new Date(Date.UTC(year, endMonth + 1, 0)).getUTCDate());
+  return new Date(Date.UTC(year, endDay === 1 ? endMonth : endMonth + 1, 1));
+};
+
 const laterDate = (...dates) => dates
   .filter(Boolean)
   .map((date) => new Date(date))
@@ -146,6 +162,8 @@ const classifyRangeDays = (start, end, holidayDateKeys, workingDaySet) => {
 
   return { leaveDays, holidayDays, weekOffDays };
 };
+
+const isMonthlyReleased = (type) => Boolean(type.isPaid) && type.code !== OT_LEAVE_CODE;
 
 class LeaveService {
   async getMonthlyPaidLeaveStatus({ db = prisma, employee, organizationId, eligibleFrom, leaveDate, excludeRequestId = null, policy, eligibilityActive = true }) {
@@ -215,14 +233,12 @@ class LeaveService {
     return status;
   }
 
-  async getEligibilityForEmployee(employee, organizationId) {
-    const policy = await policyService.getPolicy(organizationId);
+  async getEligibilityForEmployee(employee, organizationId, knownPolicy = null) {
+    const policy = knownPolicy || await policyService.getPolicy(organizationId);
     const joinedAt = employee.dateOfJoining || employee.createdAt;
-    const eligibleFrom = new Date(joinedAt || new Date());
-    eligibleFrom.setMonth(eligibleFrom.getMonth() + Number(policy.probationMonths || 0));
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    eligibleFrom.setHours(0, 0, 0, 0);
+    const eligibleFrom = probationEligibleFrom(joinedAt || new Date(), Number(policy.probationMonths || 0));
+    const now = new Date();
+    const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
     const leaveEligibilityActive = policy.leaveEligibilityActive ?? policy.permissionRequiresProbation;
     const eligible = !leaveEligibilityActive || today >= eligibleFrom;
     const remainingDays = eligible ? 0 : Math.max(0, Math.ceil((eligibleFrom - today) / 86400000));
@@ -408,7 +424,12 @@ class LeaveService {
         const allocated = Number(balance.allocatedDays);
         const used = Number(balance.usedDays);
         const pendingDays = Number(pending._sum.totalDays || 0);
-        const remaining = Math.max(0, allocated - used - pendingDays);
+        // Paid leave is released month by month, so only what has been released
+        // (and not yet used) can be taken now, whatever the yearly quota says.
+        const released = isMonthlyReleased(type) && parseInt(year) === new Date().getFullYear()
+          ? monthlyPaidLeave.remainingDays
+          : Number.POSITIVE_INFINITY;
+        const remaining = Math.max(0, Math.min(allocated - used - pendingDays, released));
 
         return {
           id: balance.id,
@@ -953,6 +974,46 @@ class LeaveService {
       }),
     ]);
 
+    // Monthly release per employee, from one batched read of their paid requests.
+    const releasedByEmployee = new Map();
+    if (targetYear === new Date().getFullYear()) {
+      const [policy, employees, paidRequests] = await Promise.all([
+        policyService.getPolicy(organizationId),
+        prisma.employee.findMany({
+          where: { organizationId, id: { in: employeeIds } },
+          select: { id: true, createdAt: true, dateOfJoining: true, paidLeaveStartDate: true },
+        }),
+        prisma.leaveRequest.findMany({
+          where: {
+            organizationId,
+            employeeId: { in: employeeIds },
+            status: { in: BLOCKING_STATUSES },
+            leaveType: { isPaid: true, code: { not: OT_LEAVE_CODE } },
+          },
+          select: { employeeId: true, startDate: true, totalDays: true },
+        }),
+      ]);
+      const db = {
+        leaveRequest: {
+          findMany: async ({ where }) => paidRequests.filter((request) => request.employeeId === where.employeeId
+            && request.startDate >= where.startDate.gte && request.startDate <= where.startDate.lte),
+        },
+      };
+      for (const employee of employees) {
+        const eligibility = await this.getEligibilityForEmployee(employee, organizationId, policy);
+        const status = await this.getMonthlyPaidLeaveStatus({
+          db,
+          employee,
+          organizationId,
+          policy,
+          eligibleFrom: eligibility.eligibleFrom,
+          leaveDate: new Date(),
+          eligibilityActive: eligibility.leaveEligibilityActive,
+        });
+        releasedByEmployee.set(employee.id, status.remainingDays);
+      }
+    }
+
     const balanceByKey = new Map(balances.map((balance) => [
       `${balance.employeeId}:${balance.leaveTypeId}`,
       balance,
@@ -967,17 +1028,21 @@ class LeaveService {
     for (const employeeId of employeeIds) {
       let paidRemainingDays = 0;
       let unpaidRemainingDays = 0;
+      let releasedPoolDays = 0;
       const remainingByCode = {};
       for (const type of leaveTypes) {
         const balance = balanceByKey.get(`${employeeId}:${type.id}`);
         const allocated = Number(balance?.allocatedDays ?? type.daysAllowed ?? 0);
         const used = Number(balance?.usedDays ?? 0);
         const pendingDays = pendingByKey.get(`${employeeId}:${type.id}`) || 0;
-        const remaining = Math.max(0, allocated - used - pendingDays);
+        const released = isMonthlyReleased(type) ? releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY : Number.POSITIVE_INFINITY;
+        const remaining = Math.max(0, Math.min(allocated - used - pendingDays, released));
         if (type.code) remainingByCode[String(type.code).toUpperCase()] = remaining;
-        if (type.isPaid) paidRemainingDays += remaining;
+        if (isMonthlyReleased(type)) releasedPoolDays += remaining;
+        else if (type.isPaid) paidRemainingDays += remaining;
         else unpaidRemainingDays += remaining;
       }
+      paidRemainingDays += Math.min(releasedPoolDays, releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY);
       summary.set(employeeId, {
         year: targetYear,
         paidRemainingDays,
@@ -1407,7 +1472,8 @@ class LeaveService {
   async carryForward(organizationId, { fromYear, toYear, maxDays = 15 }) {
     const src = parseInt(fromYear) || new Date().getFullYear() - 1;
     const dest = parseInt(toYear) || new Date().getFullYear();
-    const cap = Math.min(366, Math.max(0, Number(maxDays) || 15));
+    const requestedCap = maxDays === null || maxDays === "" ? 15 : Number(maxDays);
+    const cap = Number.isFinite(requestedCap) ? Math.min(366, Math.max(0, requestedCap)) : 15;
     if (src >= dest) {
       const error = new Error("The source year must be before the destination year");
       error.statusCode = 400;
@@ -1418,29 +1484,36 @@ class LeaveService {
       where: { organizationId, status: { in: WORKING_STATUSES } },
       select: { id: true },
     });
-    let updated = 0;
+    // A fixed handful of queries whatever the headcount: one round trip per
+    // employee and type ran past the browser's timeout.
+    const scope = { organizationId, employeeId: { in: employees.map((emp) => emp.id) }, leaveTypeId: { in: types.map((type) => type.id) } };
+    const [previous, current] = await Promise.all([
+      prisma.leaveBalance.findMany({ where: { ...scope, year: src }, select: { employeeId: true, leaveTypeId: true, allocatedDays: true, usedDays: true } }),
+      prisma.leaveBalance.findMany({ where: { ...scope, year: dest }, select: { id: true, employeeId: true, leaveTypeId: true } }),
+    ]);
+    const keyOf = (employeeId, leaveTypeId) => `${employeeId}:${leaveTypeId}`;
+    const previousByKey = new Map(previous.map((row) => [keyOf(row.employeeId, row.leaveTypeId), row]));
+    const currentByKey = new Map(current.map((row) => [keyOf(row.employeeId, row.leaveTypeId), row.id]));
+    const missing = [];
+    const idsByDays = new Map(); // rows that end up with the same allocation are updated together
     for (const emp of employees) {
       for (const type of types) {
-        const prev = await prisma.leaveBalance.findUnique({
-          where: { employeeId_leaveTypeId_year: { employeeId: emp.id, leaveTypeId: type.id, year: src } },
-        });
+        const prev = previousByKey.get(keyOf(emp.id, type.id));
         const unused = prev ? Math.max(0, Number(prev.allocatedDays) - Number(prev.usedDays)) : 0;
-        const carry = Math.min(unused, cap);
-        await prisma.leaveBalance.upsert({
-          where: { employeeId_leaveTypeId_year: { employeeId: emp.id, leaveTypeId: type.id, year: dest } },
-          update: { allocatedDays: Number(type.daysAllowed) + carry },
-          create: {
-            organizationId,
-            employeeId: emp.id,
-            leaveTypeId: type.id,
-            year: dest,
-            allocatedDays: Number(type.daysAllowed) + carry,
-            usedDays: 0,
-          },
-        });
-        updated += 1;
+        const allocatedDays = Number(type.daysAllowed) + Math.min(unused, cap);
+        const existingId = currentByKey.get(keyOf(emp.id, type.id));
+        if (!existingId) {
+          missing.push({ organizationId, employeeId: emp.id, leaveTypeId: type.id, year: dest, allocatedDays, usedDays: 0 });
+        } else {
+          if (!idsByDays.has(allocatedDays)) idsByDays.set(allocatedDays, []);
+          idsByDays.get(allocatedDays).push(existingId);
+        }
       }
     }
+    const writes = [...idsByDays].map(([allocatedDays, ids]) => prisma.leaveBalance.updateMany({ where: { organizationId, id: { in: ids } }, data: { allocatedDays } }));
+    if (missing.length) writes.push(prisma.leaveBalance.createMany({ data: missing, skipDuplicates: true }));
+    if (writes.length) await prisma.$transaction(writes);
+    const updated = employees.length * types.length;
     return { fromYear: src, toYear: dest, maxDays: cap, balancesUpdated: updated };
   }
 

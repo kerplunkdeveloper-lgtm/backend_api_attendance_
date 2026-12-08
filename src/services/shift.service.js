@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const { getScheduledDurationMinutes } = require("../utils/shiftCalculator");
 const { assertTime, normalizeWorkingDays } = require("../utils/shiftValidation");
 const { workingDaysFromWeeklyOff } = require("../utils/policyValidation");
+const { isAfterShiftEnd, resolveEligibleOvertimeStart } = require("../utils/overtimePolicy");
 
 // A shift card represents the current workforce, not historical/deleted staff.
 // Keep this identical to the employee list's WORKING filter.
@@ -60,11 +61,15 @@ const validateShiftPauseConfig = (startTime, endTime, breakMinutes, lunchMinutes
 };
 
 const createShift = async (organizationId, data) => {
-  const { name, startTime, endTime, graceMinutes, breakMinutes = 0, lunchMinutes = 0, breakIncluded = true, lunchIncluded = true, workingDays, flexiblePunching = false, totalWorkingMinutes } = data;
+  const { name, startTime, endTime, graceMinutes, breakMinutes = 0, lunchMinutes = 0, breakIncluded = true, lunchIncluded = true, workingDays, flexiblePunching = false, totalWorkingMinutes, overtimeStartTime } = data;
   if (!name || !name.trim()) throw new Error("Shift name is required");
   if (!startTime || !endTime) throw new Error("Shift start time and end time are required (e.g. 09:00, 18:00)");
   const cleanStart = assertTime("Start time", startTime);
   const cleanEnd = assertTime("End time", endTime);
+  const cleanOvertimeStart = overtimeStartTime ? assertTime("OT eligible start time", overtimeStartTime) : null;
+  if (cleanOvertimeStart && !isAfterShiftEnd({ startTime: cleanStart, endTime: cleanEnd }, cleanOvertimeStart)) {
+    throw Object.assign(new Error("OT eligible start time must be after the shift end time"), { statusCode: 400 });
+  }
   const cleanWorkingDays = normalizeWorkingDays(workingDays || (await companyWorkingDays(organizationId)));
 
   const normalizedBreakMinutes = normalizeMinutes(breakMinutes);
@@ -87,11 +92,12 @@ const createShift = async (organizationId, data) => {
       workingDays: cleanWorkingDays,
       flexiblePunching: flexiblePunching === true,
       totalWorkingMinutes: totalWorkingMinutes !== undefined ? normalizeMinutes(totalWorkingMinutes) || null : null,
+      overtimeStartTime: cleanOvertimeStart,
     },
     include: { _count: { select: { employees: true } } },
   });
 
-  return { ...shift, ...buildShiftMetrics(shift) };
+  return { ...shift, overtimeStartTime: resolveEligibleOvertimeStart(shift), ...buildShiftMetrics(shift) };
 };
 
 const getShifts = async (organizationId) => {
@@ -107,7 +113,7 @@ const getShifts = async (organizationId) => {
     },
     orderBy: { createdAt: "asc" },
   });
-  return shifts.map((shift) => ({ ...shift, ...buildShiftMetrics(shift) }));
+  return shifts.map((shift) => ({ ...shift, overtimeStartTime: resolveEligibleOvertimeStart(shift), ...buildShiftMetrics(shift) }));
 };
 
 const getShiftById = async (organizationId, shiftId) => {
@@ -130,16 +136,22 @@ const getShiftById = async (organizationId, shiftId) => {
     },
   });
   if (!shift) throw new Error("Shift not found in this organization");
-  return { ...shift, ...buildShiftMetrics(shift) };
+  return { ...shift, overtimeStartTime: resolveEligibleOvertimeStart(shift), ...buildShiftMetrics(shift) };
 };
 
 const updateShift = async (organizationId, shiftId, data) => {
   const shift = await prisma.shift.findFirst({ where: { id: shiftId, organizationId } });
   if (!shift) throw new Error("Shift not found in this organization");
 
-  const { name, startTime, endTime, graceMinutes, breakMinutes, lunchMinutes, breakIncluded, lunchIncluded, workingDays, flexiblePunching, totalWorkingMinutes } = data;
+  const { name, startTime, endTime, graceMinutes, breakMinutes, lunchMinutes, breakIncluded, lunchIncluded, workingDays, flexiblePunching, totalWorkingMinutes, overtimeStartTime } = data;
   const nextStartTime = startTime ? assertTime("Start time", startTime) : shift.startTime;
   const nextEndTime = endTime ? assertTime("End time", endTime) : shift.endTime;
+  const nextOvertimeStart = overtimeStartTime !== undefined
+    ? (overtimeStartTime ? assertTime("OT eligible start time", overtimeStartTime) : null)
+    : shift.overtimeStartTime;
+  if (nextOvertimeStart && !isAfterShiftEnd({ startTime: nextStartTime, endTime: nextEndTime }, nextOvertimeStart)) {
+    throw Object.assign(new Error("OT eligible start time must be after the shift end time"), { statusCode: 400 });
+  }
   const nextWorkingDays = workingDays ? normalizeWorkingDays(workingDays) : undefined;
   const nextBreakIncluded = breakIncluded !== undefined ? breakIncluded !== false : shift.breakIncluded;
   const nextLunchIncluded = lunchIncluded !== undefined ? lunchIncluded !== false : shift.lunchIncluded;
@@ -161,10 +173,11 @@ const updateShift = async (organizationId, shiftId, data) => {
       ...(nextWorkingDays ? { workingDays: nextWorkingDays } : {}),
       ...(flexiblePunching !== undefined ? { flexiblePunching: flexiblePunching === true } : {}),
       ...(totalWorkingMinutes !== undefined ? { totalWorkingMinutes: normalizeMinutes(totalWorkingMinutes) || null } : {}),
+      ...(overtimeStartTime !== undefined ? { overtimeStartTime: nextOvertimeStart } : {}),
     },
     include: { _count: { select: { employees: true } } },
   });
-  return { ...updated, ...buildShiftMetrics(updated) };
+  return { ...updated, overtimeStartTime: resolveEligibleOvertimeStart(updated), ...buildShiftMetrics(updated) };
 };
 
 const deleteShift = async (organizationId, shiftId) => {

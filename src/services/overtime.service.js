@@ -4,6 +4,7 @@ const { parsePagination } = require("../utils/pagination");
 const { getOrgDateOnly, getOrgTimezone } = require("./attendance.service");
 const { getLocalMinutesOfDay, parseTimeToMinutes } = require("../utils/datetime");
 const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain");
+const { resolveEligibleOvertimeStart } = require("../utils/overtimePolicy");
 const webhookService = require("./webhook.service");
 
 class OvertimeService {
@@ -81,8 +82,15 @@ class OvertimeService {
 
     const timezone = await getOrgTimezone(organizationId);
     const plannedStart = parseTimeToMinutes(request.plannedStartTime);
-    if (plannedStart !== null && getLocalMinutesOfDay(now, timezone) < plannedStart) {
+    const plannedEnd = parseTimeToMinutes(request.plannedEndTime);
+    const localNow = getLocalMinutesOfDay(now, timezone);
+    if (plannedStart !== null && localNow < plannedStart) {
       const error = new Error(`Overtime can start from ${request.plannedStartTime}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (plannedEnd !== null && localNow >= plannedEnd) {
+      const error = new Error(`The approved overtime window ended at ${request.plannedEndTime}`);
       error.statusCode = 400;
       throw error;
     }
@@ -98,7 +106,7 @@ class OvertimeService {
 
   /** Close a separate overtime session; minutes remain unpaid until reviewed. */
   async endOvertimeSession(organizationId, userId, requestId, reason) {
-    const employee = await prisma.employee.findFirst({ where: { userId, organizationId } });
+    const employee = await prisma.employee.findFirst({ where: { userId, organizationId }, include: { shift: true } });
     if (!employee) {
       const error = new Error("Employee profile not found");
       error.statusCode = 404;
@@ -139,7 +147,7 @@ class OvertimeService {
       organizationId,
       employeeId: employee.id,
       title: "New overtime session",
-      summary: `completed ${requestedMinutes} minute(s) of post-shift overtime awaiting approval.`,
+      summary: `completed ${requestedMinutes} minute(s) of the approved overtime session.`,
     });
 
     return { success: true, message: "Overtime ended and sent for approval", request: updated };
@@ -151,7 +159,7 @@ class OvertimeService {
   async requestOvertime(organizationId, userId, payload = {}) {
     let { attendanceId, requestedMinutes, reason, date, hours, startTime, endTime } = payload;
 
-    const employee = await prisma.employee.findFirst({ where: { userId, organizationId } });
+    const employee = await prisma.employee.findFirst({ where: { userId, organizationId }, include: { shift: true } });
     if (!employee) {
       const error = new Error("Employee profile not found");
       error.statusCode = 404;
@@ -178,9 +186,23 @@ class OvertimeService {
 
       const attendance = await prisma.attendance.findFirst({
         where: { employeeId: employee.id, organizationId, date: dateOnly },
+        include: { shift: true },
       });
-      if (!attendance?.checkIn) {
-        const error = new Error("Punch in for the day before requesting overtime");
+      if (!attendance?.checkIn || !attendance.checkOut) {
+        const error = new Error("Complete your regular shift punch-in and punch-out before requesting overtime");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const shift = attendance.shift || employee.shift;
+      const eligibleStartTime = resolveEligibleOvertimeStart(shift);
+      if (!eligibleStartTime) {
+        const error = new Error("Your assigned shift does not have a valid OT eligible start time. Contact HR or your admin.");
+        error.statusCode = 400;
+        throw error;
+      }
+      if (startTime !== eligibleStartTime) {
+        const error = new Error(`OT can only be requested from ${eligibleStartTime} for your assigned shift.`);
         error.statusCode = 400;
         throw error;
       }
@@ -201,7 +223,7 @@ class OvertimeService {
           employeeId: employee.id,
           attendanceId: attendance.id,
           requestedMinutes: plannedMinutes,
-          plannedStartTime: startTime,
+          plannedStartTime: eligibleStartTime,
           plannedEndTime: endTime,
           reason: reason || "Planned overtime",
           status: "PENDING",
@@ -359,6 +381,15 @@ class OvertimeService {
       const error = new Error(`Request has already been ${request.status.toLowerCase()}`);
       error.statusCode = 400;
       throw error;
+    }
+    if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn) {
+      const timezone = await getOrgTimezone(organizationId);
+      const windowEnd = parseTimeToMinutes(request.plannedEndTime);
+      if (windowEnd !== null && getLocalMinutesOfDay(new Date(), timezone) >= windowEnd) {
+        const error = new Error(`This overtime request expired at ${request.plannedEndTime} and can no longer be approved.`);
+        error.statusCode = 400;
+        throw error;
+      }
     }
     if (request.employee?.userId && request.employee.userId === reviewerUserId) {
       const error = new Error("You cannot review your own overtime request");

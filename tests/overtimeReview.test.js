@@ -56,6 +56,15 @@ describe("overtime approval", () => {
     assert.equal(attendanceWrites[0].data.overtimeMinutes, 90);
   });
 
+  it("approves a planned OT window without changing the regular attendance punch or OT total", async () => {
+    request.plannedStartTime = "19:00";
+    const result = await overtimeService.reviewOvertimeRequest("org-1", "ot-1", "u-mgr", {
+      status: "APPROVED", reviewerRole: "MANAGER",
+    });
+    assert.equal(result.request.status, "APPROVED");
+    assert.equal(attendanceWrites.length, 0);
+  });
+
   it("corrects approved minutes and records the before and after values", async () => {
     request.status = "APPROVED";
     request.approvedMinutes = 75;

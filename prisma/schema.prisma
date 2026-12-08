@@ -388,6 +388,11 @@ model AttendancePolicy {
   breakFixedPerMinute           Decimal  @default(0) @db.Decimal(10, 2)
   lunchFixedPerMinute           Decimal  @default(0) @db.Decimal(10, 2)
   maxPauseDeductionPerDay       Decimal  @default(0) @db.Decimal(10, 2) // 0 = unlimited
+  pauseOverdueAlertEnabled      Boolean  @default(true)
+  pauseOverdueRepeatMinutes     Int      @default(5)
+  pauseOverdueMaxReminders      Int      @default(3)
+  pauseOverdueEscalateMinutes   Int      @default(15) // 0 = never alert HR
+  pauseAutoEndMinutes           Int      @default(0) // minutes overdue before the system ends the pause; 0 = off
   allowWfh                      Boolean  @default(true)
   requireOtApproval             Boolean  @default(false) // OT must be approved before payroll
   geofenceStrict                Boolean  @default(false) // When true, reject punches outside branch radius
@@ -1021,6 +1026,7 @@ model Shift {
   workingDays         String   @default("1,2,3,4,5,6") // 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat (Sunday 0 is off)
   flexiblePunching    Boolean  @default(false) // Assigned employees may punch outside shift hours
   totalWorkingMinutes Int? // Total company hours including configured pauses, for flexible shifts
+  overtimeStartTime  String? // Local shift time when approved overtime may begin; defaults in service to shift end + 60 minutes
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 

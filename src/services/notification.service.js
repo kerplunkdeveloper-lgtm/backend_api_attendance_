@@ -9,6 +9,9 @@ const { requiresAdminReview, ADMIN_ROLES } = require("../utils/approvalChain");
 const whatsappService = require("./whatsapp.service");
 const fcmService = require("./firebase-messaging.service");
 const notificationDelivery = require("./notification-delivery.service");
+const policyService = require("./policy.service");
+const { findActor, toActor } = require("../utils/notificationActor");
+const { pauseOverdueMinutes, overdueStage } = require("../utils/pauseAlerts");
 const { getLocalDateOnly, getLocalMidnightInstant, getLocalMinutesOfDay } = require("../utils/datetime");
 const {
   FALLBACK_TZ,
@@ -251,8 +254,29 @@ class NotificationService {
     return {
       success: true,
       unreadCount,
-      notifications,
+      notifications: await this._withActors(notifications, organizationId),
     };
+  }
+
+  /** Adds the name and photo of the person each notification is about. */
+  async _withActors(notifications, organizationId) {
+    if (!notifications.length) return notifications;
+    try {
+      const employees = await prisma.employee.findMany({
+        where: { organizationId },
+        select: {
+          id: true, firstName: true, lastName: true, employeeCode: true, avatarUrl: true, avatarStorageKey: true,
+          user: { select: { avatarUrl: true, avatarStorageKey: true } },
+        },
+      });
+      return notifications.map((notification) => {
+        const actor = findActor(notification.message, employees);
+        return actor ? { ...notification, actor: toActor(actor) } : notification;
+      });
+    } catch (error) {
+      console.warn("[Notifications] Could not load sender photos:", error.message);
+      return notifications;
+    }
   }
 
   /**
@@ -608,6 +632,8 @@ class NotificationService {
       select: {
         id: true,
         organizationId: true,
+        breakMinutes: true,
+        lunchMinutes: true,
         employee: {
           select: {
             userId: true,
@@ -644,8 +670,10 @@ class NotificationService {
       const allowanceMinutes = Number(isLunch ? session.shift?.lunchMinutes : session.shift?.breakMinutes) || 0;
       if (!included || allowanceMinutes <= 0) continue;
 
-      const reminderAt = new Date(start.timestamp.getTime() + Math.max(0, allowanceMinutes - 2) * 60_000);
-      if (now < reminderAt) continue;
+      const used = isLunch ? session.lunchMinutes : session.breakMinutes;
+      const overdue = pauseOverdueMinutes({ startedAt: start.timestamp, now, allowanceMinutes, usedMinutes: used });
+      // Once time is up, the overdue alerts take over.
+      if (overdue < -2 || overdue >= 0) continue;
       due.push({ session, start, isLunch, allowanceMinutes });
     }
     if (!due.length) return { success: true, sentCount: 0, sentUsers: [], timestamp: now.toISOString() };
@@ -673,6 +701,7 @@ class NotificationService {
       const message = `${label} time ends in about 2 minutes. Please return and tap End ${label.toLowerCase()} to keep your attendance accurate. (Allowance: ${allowanceMinutes} minutes.)`;
       return { session, title, message };
     });
+    // createMany also sends the push.
     await notificationDelivery.createMany({
       data: messages.map(({ session, title, message }) => ({
         organizationId: session.organizationId,
@@ -682,9 +711,122 @@ class NotificationService {
         type: "ATTENDANCE",
       })),
     });
-    void fcmService.sendToUsers(messages.map(({ session, title, message }) => ({ userId: session.employee.userId, title, message, type: "ATTENDANCE" }))).catch((error) => console.warn("[PauseReminder:FCM] Delivery failed:", error.message));
 
     return { success: true, sentCount: messages.length, sentUsers: messages.map(({ session }) => `${session.employee.firstName} (${session.employee.userId})`), timestamp: now.toISOString() };
+  }
+
+  /**
+   * Alerts for pauses that have run past the day's allowance: repeat reminders to the
+   * employee, one escalation to HR, and (only if the company turned it on) auto end.
+   */
+  async processPauseOverdue(now = new Date()) {
+    const sessions = await prisma.attendance.findMany({
+      where: {
+        checkIn: { not: null, gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+        checkOut: null,
+        employee: { status: { in: WORKING_STATUSES }, userId: { not: null }, flexiblePunching: false },
+        shift: { is: { flexiblePunching: false } },
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        employeeId: true,
+        breakMinutes: true,
+        lunchMinutes: true,
+        employee: { select: { userId: true, firstName: true, lastName: true, employeeCode: true } },
+        shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
+        events: {
+          where: { type: { in: ["BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END"] } },
+          orderBy: { timestamp: "desc" },
+          take: 1,
+          select: { type: true, timestamp: true },
+        },
+      },
+    });
+
+    const open = sessions.filter((session) => session.events[0]?.type.endsWith("_START"));
+    const policies = new Map();
+    let sentCount = 0;
+
+    for (const session of open) {
+      try {
+        if (!policies.has(session.organizationId)) {
+          policies.set(session.organizationId, await policyService.getPolicy(session.organizationId));
+        }
+        const policy = policies.get(session.organizationId);
+        const start = session.events[0];
+        const isLunch = start.type === "LUNCH_START";
+        const included = isLunch ? session.shift.lunchIncluded !== false : session.shift.breakIncluded !== false;
+        const allowanceMinutes = Number(isLunch ? session.shift.lunchMinutes : session.shift.breakMinutes) || 0;
+        if (!included || allowanceMinutes <= 0) continue;
+
+        const field = isLunch ? "lunchMinutes" : "breakMinutes";
+        const label = isLunch ? "Lunch" : "Break";
+        const overdue = pauseOverdueMinutes({ startedAt: start.timestamp, now, allowanceMinutes, usedMinutes: session[field] });
+        if (overdue < 0) continue;
+        const userId = session.employee.userId;
+        const extra = Math.floor(overdue);
+
+        if (policy.pauseAutoEndMinutes > 0 && overdue >= policy.pauseAutoEndMinutes) {
+          if (await this._autoEndPause(session, { start, field, label, now })) sentCount += 1;
+          continue;
+        }
+        if (!policy.pauseOverdueAlertEnabled) continue;
+
+        const stage = overdueStage({ overdueMinutes: overdue, repeatMinutes: policy.pauseOverdueRepeatMinutes, maxReminders: policy.pauseOverdueMaxReminders });
+        const title = stage === 0 ? `${label} time over` : `${label} overdue (reminder ${stage})`;
+        const sent = await prisma.notification.findFirst({ where: { userId, title, createdAt: { gte: start.timestamp } }, select: { id: true } });
+        if (!sent) {
+          const message = stage === 0
+            ? `Your ${label.toLowerCase()} time is over. Please tap End ${label.toLowerCase()} now.`
+            : `You are ${extra} minute(s) over your ${label.toLowerCase()}. Please tap End ${label.toLowerCase()} now.`;
+          const row = await prisma.notification.create({ data: { organizationId: session.organizationId, userId, title, message, type: "ATTENDANCE" } });
+          void fcmService.sendToUser({ userId, title, message, type: "ATTENDANCE", notificationId: row.id, urgent: true })
+            .catch((error) => console.warn("[PauseOverdue:FCM] Delivery failed:", error.message));
+          sentCount += 1;
+        }
+
+        if (policy.pauseOverdueEscalateMinutes > 0 && overdue >= policy.pauseOverdueEscalateMinutes) {
+          const name = `${session.employee.firstName || ""} ${session.employee.lastName || ""}`.trim() || "An employee";
+          const who = session.employee.employeeCode ? `${name} (${session.employee.employeeCode})` : name;
+          const escalationTitle = `${label} not ended`;
+          const escalated = await prisma.notification.findFirst({
+            where: { organizationId: session.organizationId, title: escalationTitle, message: { startsWith: `${who} ` }, createdAt: { gte: start.timestamp } },
+            select: { id: true },
+          });
+          if (!escalated) {
+            await this.notifyPauseObservers({ organizationId: session.organizationId, employeeId: session.employeeId, title: escalationTitle, summary: `is still on ${label.toLowerCase()}, ${extra} minute(s) over the limit.` });
+          }
+        }
+      } catch (error) {
+        console.warn("[PauseOverdue] Skipped one session:", error.message);
+      }
+    }
+    return { success: true, sentCount };
+  }
+
+  async _autoEndPause(session, { start, field, label, now }) {
+    const endType = start.type.replace("_START", "_END");
+    const minutes = Math.max(0, Math.floor((now.getTime() - start.timestamp.getTime()) / 60000));
+    const ended = await prisma.$transaction(async (tx) => {
+      // The employee may have ended it, or punched out, since the sweep read it.
+      const last = await tx.attendanceEvent.findFirst({
+        where: { attendanceId: session.id, type: { in: [start.type, endType] } },
+        orderBy: { timestamp: "desc" },
+        select: { type: true },
+      });
+      if (last?.type !== start.type) return false;
+      const updated = await tx.attendance.updateMany({ where: { id: session.id, checkOut: null }, data: { [field]: { increment: minutes } } });
+      if (!updated.count) return false;
+      await tx.attendanceEvent.create({ data: { attendanceId: session.id, type: endType, timestamp: now, isBypassed: true, bypassReason: "Ended automatically: pause limit exceeded" } });
+      return true;
+    });
+    if (!ended) return false;
+    const title = `${label} ended automatically`;
+    const message = `Your ${label.toLowerCase()} ran for ${minutes} minutes and was ended by the system. Tell HR if this is wrong.`;
+    await notificationDelivery.create({ data: { organizationId: session.organizationId, userId: session.employee.userId, title, message, type: "ATTENDANCE" } });
+    await this.notifyPauseObservers({ organizationId: session.organizationId, employeeId: session.employeeId, title, summary: `did not end ${label.toLowerCase()}; the system ended it after ${minutes} minutes.` });
+    return true;
   }
 
   /**
@@ -936,6 +1078,7 @@ class NotificationService {
       await this.sendMorningCheckInReminders(null, true);
       await this.sendEveningCheckOutReminders(null, true);
       await this.sendPauseLimitReminders();
+      await this.processPauseOverdue();
 
       // Each organization is marked once its own local day reaches 23:00.
       await this.markAbsentEmployees(null, { endOfDayOnly: true });

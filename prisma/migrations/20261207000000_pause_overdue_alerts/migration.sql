@@ -1,0 +1,5 @@
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "pauseOverdueAlertEnabled" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "pauseOverdueRepeatMinutes" INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "pauseOverdueMaxReminders" INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "pauseOverdueEscalateMinutes" INTEGER NOT NULL DEFAULT 15;
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "pauseAutoEndMinutes" INTEGER NOT NULL DEFAULT 0;

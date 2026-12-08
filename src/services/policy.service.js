@@ -27,6 +27,11 @@ const DEFAULT_POLICY = {
   breakFixedPerMinute: 0,
   lunchFixedPerMinute: 0,
   maxPauseDeductionPerDay: 0,
+  pauseOverdueAlertEnabled: true,
+  pauseOverdueRepeatMinutes: 5,
+  pauseOverdueMaxReminders: 3,
+  pauseOverdueEscalateMinutes: 15,
+  pauseAutoEndMinutes: 0,
   allowWfh: true,
   requireOtApproval: false,
   geofenceStrict: false,
@@ -85,6 +90,11 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   breakFixedPerMinute: Number(policy?.breakFixedPerMinute ?? DEFAULT_POLICY.breakFixedPerMinute),
   lunchFixedPerMinute: Number(policy?.lunchFixedPerMinute ?? DEFAULT_POLICY.lunchFixedPerMinute),
   maxPauseDeductionPerDay: Number(policy?.maxPauseDeductionPerDay ?? DEFAULT_POLICY.maxPauseDeductionPerDay),
+  pauseOverdueAlertEnabled: Boolean(policy?.pauseOverdueAlertEnabled ?? DEFAULT_POLICY.pauseOverdueAlertEnabled),
+  pauseOverdueRepeatMinutes: Number(policy?.pauseOverdueRepeatMinutes ?? DEFAULT_POLICY.pauseOverdueRepeatMinutes),
+  pauseOverdueMaxReminders: Number(policy?.pauseOverdueMaxReminders ?? DEFAULT_POLICY.pauseOverdueMaxReminders),
+  pauseOverdueEscalateMinutes: Number(policy?.pauseOverdueEscalateMinutes ?? DEFAULT_POLICY.pauseOverdueEscalateMinutes),
+  pauseAutoEndMinutes: Number(policy?.pauseAutoEndMinutes ?? DEFAULT_POLICY.pauseAutoEndMinutes),
   monthlyPaidLeaveDays: Number(policy?.monthlyPaidLeaveDays ?? DEFAULT_POLICY.monthlyPaidLeaveDays),
   paidLeaveCarryForward: Boolean(policy?.paidLeaveCarryForward ?? DEFAULT_POLICY.paidLeaveCarryForward),
   monthlyPermissionHours: Number(policy?.monthlyPermissionHours ?? DEFAULT_POLICY.monthlyPermissionHours),
@@ -156,6 +166,11 @@ class PolicyService {
       breakFixedPerMinute,
       lunchFixedPerMinute,
       maxPauseDeductionPerDay,
+      pauseOverdueAlertEnabled,
+      pauseOverdueRepeatMinutes,
+      pauseOverdueMaxReminders,
+      pauseOverdueEscalateMinutes,
+      pauseAutoEndMinutes,
       allowWfh,
       requireOtApproval,
       geofenceStrict,
@@ -199,6 +214,11 @@ class PolicyService {
     if (breakFixedPerMinute !== undefined) payload.breakFixedPerMinute = boundedNumber("Fixed break deduction per minute", breakFixedPerMinute, { min: 0, max: 100000 });
     if (lunchFixedPerMinute !== undefined) payload.lunchFixedPerMinute = boundedNumber("Fixed lunch deduction per minute", lunchFixedPerMinute, { min: 0, max: 100000 });
     if (maxPauseDeductionPerDay !== undefined) payload.maxPauseDeductionPerDay = boundedNumber("Maximum pause deduction per day", maxPauseDeductionPerDay, { min: 0, max: 100000 });
+    if (pauseOverdueAlertEnabled !== undefined) payload.pauseOverdueAlertEnabled = parseBoolean(pauseOverdueAlertEnabled);
+    if (pauseOverdueRepeatMinutes !== undefined) payload.pauseOverdueRepeatMinutes = boundedNumber("Overdue reminder interval", pauseOverdueRepeatMinutes, { min: 1, max: 120, integer: true });
+    if (pauseOverdueMaxReminders !== undefined) payload.pauseOverdueMaxReminders = boundedNumber("Maximum overdue reminders", pauseOverdueMaxReminders, { min: 0, max: 12, integer: true });
+    if (pauseOverdueEscalateMinutes !== undefined) payload.pauseOverdueEscalateMinutes = boundedNumber("HR alert delay", pauseOverdueEscalateMinutes, { min: 0, max: 480, integer: true });
+    if (pauseAutoEndMinutes !== undefined) payload.pauseAutoEndMinutes = boundedNumber("Auto end delay", pauseAutoEndMinutes, { min: 0, max: 480, integer: true });
     if (allowWfh !== undefined) payload.allowWfh = parseBoolean(allowWfh);
     if (requireOtApproval !== undefined) payload.requireOtApproval = parseBoolean(requireOtApproval);
     if (geofenceStrict !== undefined) payload.geofenceStrict = parseBoolean(geofenceStrict);
@@ -274,6 +294,11 @@ class PolicyService {
         delete legacyPayload.lunchFixedPerMinute;
         delete legacyPayload.maxPauseDeductionPerDay;
         delete legacyPayload.halfDaySalaryMode;
+        delete legacyPayload.pauseOverdueAlertEnabled;
+        delete legacyPayload.pauseOverdueRepeatMinutes;
+        delete legacyPayload.pauseOverdueMaxReminders;
+        delete legacyPayload.pauseOverdueEscalateMinutes;
+        delete legacyPayload.pauseAutoEndMinutes;
         policy = await prisma.attendancePolicy.upsert({
           where: { organizationId },
           update: legacyPayload,

@@ -814,7 +814,7 @@ class PayrollService {
     let approvedShootSettlements = [];
     try {
       approvedShootSettlements = await prisma.shootSettlement.findMany({
-        where: { organizationId, employeeId, status: "APPROVED", payrollStatus: "READY", shootDate: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
+        where: { organizationId, employeeId, status: "APPROVED", payrollStatus: "READY", shootDate: { lte: payrollPeriod.end } },
         select: { id: true, approvedShootMinutes: true, approvedShootOtMinutes: true, approvedTravelOtMinutes: true, approvedTravelOtAmount: true, approvedAllowanceAmount: true, approvedExpenseAmount: true, shootDate: true, shootRequest: { select: { shootName: true, location: true } } },
       });
     } catch (error) {
@@ -835,6 +835,9 @@ class PayrollService {
     });
     if (overtimeAllocation && (overtimeAllocation.status === "APPROVED" || overtimeAllocation.settledCashMinutes != null)) {
       totalOvertimeMinutes = Math.max(0, Number(overtimeAllocation.settledCashMinutes ?? overtimeAllocation.cashMinutes ?? 0));
+      // An allocation only covers this cycle's OT, so shoot OT carried over from
+      // an earlier cycle is paid on top of it.
+      totalOvertimeMinutes += approvedShootSettlements.reduce((sum, row) => new Date(row.shootDate) < payrollPeriod.start ? sum + Number(row.approvedShootOtMinutes || 0) : sum, 0);
     }
 
     const overtimeHours = round2(totalOvertimeMinutes / 60);
@@ -1158,21 +1161,21 @@ class PayrollService {
     // Load the run once and clear all recyclable links in bulk before calculating.
     const existingPayslips = await prisma.payslip.findMany({
       where: { organizationId, month: m, year: y },
-      select: { id: true, employeeId: true, status: true },
+      select: { id: true, employeeId: true, status: true, shootSettlementBreakdown: true },
     });
     const recyclablePayslips = existingPayslips.filter((payslip) => !LOCKED_PAYSLIP_STATUSES.includes(payslip.status));
     if (recyclablePayslips.length) {
       const recyclableIds = recyclablePayslips.map((payslip) => payslip.id);
-      const recyclableEmployeeIds = recyclablePayslips.map((payslip) => payslip.employeeId);
-      const periodStart = new Date(Date.UTC(y, m - 1, 1));
-      const periodEnd = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999));
+      // Release exactly what these payslips paid. A settlement can be paid in a
+      // later cycle than its shoot date, so the date cannot identify it.
+      const paidSettlementIds = recyclablePayslips.flatMap((payslip) => (Array.isArray(payslip.shootSettlementBreakdown) ? payslip.shootSettlementBreakdown : []).map((item) => item.id).filter(Boolean));
       await Promise.all([
         prisma.expenseClaim.updateMany({
           where: { organizationId, payslipId: { in: recyclableIds } },
           data: { payslipId: null, status: "APPROVED" },
         }),
         prisma.shootSettlement.updateMany({
-          where: { organizationId, employeeId: { in: recyclableEmployeeIds }, payrollStatus: "PROCESSED", shootDate: { gte: periodStart, lte: periodEnd } },
+          where: { organizationId, id: { in: paidSettlementIds }, payrollStatus: "PROCESSED" },
           data: { payrollStatus: "READY" },
         }),
       ]);

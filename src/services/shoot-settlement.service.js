@@ -1,5 +1,8 @@
 const prisma = require("../config/database");
 const policyService = require("./policy.service");
+const auditService = require("./audit.service");
+const notificationService = require("./notification.service");
+const notificationDelivery = require("./notification-delivery.service");
 
 const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const fail = (message, statusCode = 400) => { const error = new Error(message); error.statusCode = statusCode; return error; };
@@ -36,6 +39,13 @@ const travelOtAmountFor = (salary, policy, minutes) => {
   if (salaryBase <= 0) salaryBase = number(salary?.monthlyCtc) || number(salary?.annualCtc) / 12;
   const hourlyRate = salaryBase > 0 ? salaryBase / Number(policy.workingDaysPerMonth || 26) / 8 : 0;
   return Math.round((hourlyRate * Math.max(0, Number(minutes) || 0) / 60 * number(policy.shootTravelOtMultiplier, 0.5)) * 100) / 100;
+};
+const assertNotOwn = (row, reviewerUserId) => { if (row.employee?.userId === reviewerUserId) throw fail("You cannot review your own shoot settlement.", 403); };
+const audit = (organizationId, userId, action, row, eventType, details) => auditService.logAction({ organizationId, userId, action, entity: "SHOOT_SETTLEMENT", entityId: row.id, employeeId: row.employeeId, eventType, details });
+// A failed notification must never undo a settlement that was already saved.
+const notifyEmployee = async (organizationId, userId, title, message) => {
+  if (!userId) return;
+  try { await notificationDelivery.createMany({ data: [{ organizationId, userId, title, message, type: "ATTENDANCE" }] }); } catch (error) { console.warn("[ShootSettlement] notification failed:", error.message); }
 };
 const normalizeItems = (items, label) => {
   if (!Array.isArray(items)) return [];
@@ -95,9 +105,12 @@ class ShootSettlementService {
       status: "PENDING", payrollStatus: "NOT_READY", reviewedBy: null, reviewedAt: null, hrNote: null,
     };
     if (data.recoveryLeaveRequested && !data.recoveryLeaveDate) throw fail("Choose the recovery leave date.");
-    return existing
-      ? prisma.shootSettlement.update({ where: { id: existing.id }, data })
-      : prisma.shootSettlement.create({ data });
+    const saved = existing
+      ? await prisma.shootSettlement.update({ where: { id: existing.id }, data })
+      : await prisma.shootSettlement.create({ data });
+    await audit(organizationId, userId, "CREATE", saved, "SHOOT_SETTLEMENT_SUBMITTED", { shootMinutes, travelMinutes });
+    await notificationService.notifyReviewersOfRequest({ organizationId, employeeId: employee.id, title: "Shoot settlement approval required", summary: "submitted a shoot settlement. Open Approvals to review it.", type: "APPROVAL" });
+    return saved;
   }
 
   async mine(userId, organizationId) {
@@ -138,8 +151,14 @@ class ShootSettlementService {
     if (!["APPROVED", "REJECTED"].includes(body.status)) throw fail("Choose approve or reject.");
     const row = await prisma.shootSettlement.findFirst({ where: { id, organizationId }, include: { employee: { include: { salaryStructure: true } } } });
     if (!row) throw fail("Shoot settlement not found.", 404);
+    assertNotOwn(row, reviewerUserId);
     if (row.status !== "PENDING") throw fail(`This settlement is already ${row.status.toLowerCase()}.`, 409);
-    if (body.status === "REJECTED") return prisma.shootSettlement.update({ where: { id }, data: { status: "REJECTED", overtimeStatus: "REJECTED", hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), payrollStatus: "NOT_READY" } });
+    if (body.status === "REJECTED") {
+      const rejected = await prisma.shootSettlement.update({ where: { id }, data: { status: "REJECTED", overtimeStatus: "REJECTED", hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), payrollStatus: "NOT_READY" } });
+      await audit(organizationId, reviewerUserId, "REJECT", row, "SHOOT_SETTLEMENT_REJECTED", { reviewNote: clean(body.reviewNote, 1000) });
+      await notifyEmployee(organizationId, row.employee.userId, "Shoot settlement rejected", `Your shoot settlement was rejected.${body.reviewNote ? ` ${clean(body.reviewNote, 300)}` : ""} You can submit it again.`);
+      return rejected;
+    }
     const policy = await policyService.getPolicy(organizationId);
     const submittedAllowanceAmount = Math.round(sumItems(row.allowances) * 100) / 100;
     const submittedExpenseAmount = Math.round(sumItems(row.expenses) * 100) / 100;
@@ -153,7 +172,7 @@ class ShootSettlementService {
     const approvedShootOtMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootOtMinutes, row.shootOvertimeMinutes))), Math.max(0, row.shootOvertimeMinutes));
     const shootOtPay = hourlyRate * (row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0) / 60 * number(policy.shootOtMultiplier, 1.5);
     const finalOtPay = Math.round(shootOtPay * 100) / 100;
-    return prisma.$transaction(async (tx) => {
+    const approved = await prisma.$transaction(async (tx) => {
       const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
       if (row.recoveryLeaveRequested && row.recoveryLeaveEligible && row.recoveryLeaveDate) {
         const leaveType = await tx.leaveType.upsert({ where: { organizationId_code: { organizationId, code: "RECOVERY" } }, update: { name: "Recovery Leave", isPaid: true, isActive: true }, create: { organizationId, name: "Recovery Leave", code: "RECOVERY", daysAllowed: 365, isPaid: true, isActive: true } });
@@ -162,6 +181,9 @@ class ShootSettlementService {
       }
       return updated;
     });
+    await audit(organizationId, reviewerUserId, "APPROVE", row, "SHOOT_SETTLEMENT_APPROVED", { approvedShootMinutes, approvedAllowanceAmount, approvedExpenseAmount });
+    await notifyEmployee(organizationId, row.employee.userId, "Shoot settlement approved", "Your shoot settlement was approved.");
+    return approved;
   }
 
   async reviewOvertime(id, organizationId, reviewerUserId, role, body = {}) {
@@ -169,8 +191,9 @@ class ShootSettlementService {
     if (body.kind === "TRAVEL") throw fail("Travel time is record-only and is not overtime.", 422);
     if (body.kind !== "SHOOT") throw fail("Choose shoot overtime.");
     if (!["APPROVED", "REJECTED"].includes(body.status)) throw fail("Choose approve or reject for overtime.");
-    const row = await prisma.shootSettlement.findFirst({ where: { id, organizationId } });
+    const row = await prisma.shootSettlement.findFirst({ where: { id, organizationId }, include: { employee: { select: { userId: true } } } });
     if (!row) throw fail("Shoot settlement not found.", 404);
+    assertNotOwn(row, reviewerUserId);
     if (row.status === "REJECTED") throw fail("The settlement is rejected.", 409);
     if (row.payrollStatus === "PROCESSED") throw fail("This shoot OT has already been processed in payroll and cannot be corrected.", 409);
     if (row.shootOvertimeStatus !== "PENDING") throw fail(`This shoot overtime is already ${row.shootOvertimeStatus.toLowerCase()}.`, 409);
@@ -183,7 +206,11 @@ class ShootSettlementService {
     const hourlyRate = salaryBase > 0 ? salaryBase / Number(policy.workingDaysPerMonth || 26) / 8 : 0;
     const overtimePay = body.status === "APPROVED" ? Math.round((hourlyRate * (approvedShootOtMinutes / 60) * number(policy.shootOtMultiplier, 1.5)) * 100) / 100 : 0;
     const nextOverallStatus = body.status;
-    return prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, overtimePay, shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.status === "APPROVED" ? "READY" : row.payrollStatus } });
+    const updated = await prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, overtimePay, shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.status === "APPROVED" ? "READY" : row.payrollStatus } });
+    const approved = body.status === "APPROVED";
+    await audit(organizationId, reviewerUserId, approved ? "APPROVE" : "REJECT", row, approved ? "SHOOT_OT_APPROVED" : "SHOOT_OT_REJECTED", { approvedShootOtMinutes, reviewNote });
+    await notifyEmployee(organizationId, row.employee?.userId, `Shoot overtime ${approved ? "approved" : "rejected"}`, approved ? "Your shoot overtime was approved." : `Your shoot overtime was rejected. ${reviewNote.slice(0, 300)}`);
+    return updated;
   }
 }
 
