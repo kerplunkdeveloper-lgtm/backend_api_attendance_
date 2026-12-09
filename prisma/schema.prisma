@@ -70,6 +70,14 @@ enum SupportTicketPriority {
   URGENT
 }
 
+enum TravelAllowanceStatus {
+  PENDING
+  COMPLETED
+  APPROVED
+  REJECTED
+  PAID
+}
+
 enum SupportTicketCategory {
   ATTENDANCE
   PAYROLL
@@ -168,6 +176,7 @@ model Organization {
   salaryStructures     SalaryStructure[]
   payslips             Payslip[]
   permissionRequests   PermissionRequest[]
+  travelAllowanceRequests TravelAllowanceRequest[]
   notifications        Notification[]
   supportTickets       SupportTicket[]
   supportMessages      SupportMessage[]
@@ -369,6 +378,7 @@ model AttendancePolicy {
   probationMonths               Int      @default(3) // Paid leave and permission eligibility waiting period
   monthlyPaidLeaveDays          Decimal  @default(1.0) @db.Decimal(4, 1) // Paid leave earned each month
   paidLeaveCarryForward         Boolean  @default(true) // Unused monthly paid leave rolls into later months
+  otCashPayoutEnabled           Boolean  @default(true) // false: OT not converted to permission/leave is not paid and closes with the month
   monthlyPermissionHours        Decimal  @default(3.0) @db.Decimal(4, 1) // Monthly short-permission allowance
   permissionRequiresProbation   Boolean  @default(true)
   payrollCycleStartDay          Int      @default(1) // Payroll period start day (1-31)
@@ -408,6 +418,8 @@ model AttendancePolicy {
   shootTravelOtMultiplier       Decimal  @default(0.5) @db.Decimal(4, 2)
   shootOtMultiplier             Decimal  @default(1.5) @db.Decimal(4, 2)
   shootOtSalaryBasis            String   @default("BASE_SALARY") // BASE_SALARY or MONTHLY_CTC
+  travelAllowanceEnabled        Boolean  @default(true)
+  travelAllowanceMultiplier     Decimal  @default(1.0) @db.Decimal(4, 2)
   weeklyOffDays                 String   @default("0") // Company weekly off as CSV, 0 = Sunday ... 6 = Saturday. Default: Sunday off, Mon-Sat working
   createdAt                     DateTime @default(now())
   updatedAt                     DateTime @updatedAt
@@ -597,6 +609,11 @@ model ShootSettlement {
   returnedNextDay          Boolean        @default(false)
   shootMinutes             Int            @default(0)
   travelMinutes            Int            @default(0)
+  travelBranchId           String?
+  travelLocationName       String?
+  travelHoursSnapshot      Decimal?       @db.Decimal(5, 2)
+  travelAllowanceAmount    Decimal?       @db.Decimal(10, 2)
+  travelAllowancePayslipId  String?
   shootOvertimeMinutes     Int            @default(0)
   travelOvertimeMinutes    Int            @default(0)
   totalDutyMinutes         Int            @default(0)
@@ -637,6 +654,8 @@ model ShootSettlement {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   shootRequest ShootRequest @relation(fields: [shootRequestId], references: [id])
+  travelBranch Branch? @relation("ShootSettlementTravelBranch", fields: [travelBranchId], references: [id], onDelete: SetNull)
+  travelAllowancePayslip Payslip? @relation("ShootTravelAllowancePayslip", fields: [travelAllowancePayslipId], references: [id], onDelete: SetNull)
 
   @@unique([employeeId, shootRequestId])
   @@index([organizationId, status])
@@ -666,6 +685,8 @@ model Branch {
   latitude       Decimal? @db.Decimal(10, 7)
   longitude      Decimal? @db.Decimal(10, 7)
   radiusMeters   Int      @default(200)
+  travelHours    Decimal? @db.Decimal(5, 2)
+  isTravelDestination Boolean @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -674,6 +695,8 @@ model Branch {
   attendances          Attendance[]
   holidays             Holiday[]
   companyLeaves        CompanyLeave[]
+  travelAllowanceRequests TravelAllowanceRequest[]
+  shootTravelSettlements ShootSettlement[] @relation("ShootSettlementTravelBranch")
   onboardingCandidates OnboardingCandidate[]
 
   @@index([organizationId])
@@ -978,6 +1001,7 @@ model Employee {
   shootRequests            ShootRequest[]
   shootRequestParticipants ShootRequestParticipant[]
   shootSettlements         ShootSettlement[]
+  travelAllowanceRequests  TravelAllowanceRequest[]
   leaveBalances            LeaveBalance[]
   salaryStructure          SalaryStructure?
   payslips                 Payslip[]
@@ -1218,6 +1242,8 @@ model LeaveBalance {
   year           Int
   allocatedDays  Decimal  @default(12.0) @db.Decimal(4, 1)
   usedDays       Decimal  @default(0.0) @db.Decimal(4, 1)
+  // Extra days HR grants one employee; usable at once, outside the monthly release and probation gate.
+  grantedDays    Decimal  @default(0.0) @db.Decimal(4, 1)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -1345,6 +1371,7 @@ model Payslip {
   otherAllowance           Decimal   @default(0) @db.Decimal(10, 2)
   allowancesTotal          Decimal   @db.Decimal(10, 2)
   overtimePay              Decimal   @db.Decimal(10, 2)
+  travelAllowance          Decimal   @default(0) @db.Decimal(10, 2)
   overtimePayOverride      Decimal?  @db.Decimal(10, 2)
   overtimeAdjustmentNote   String?
   overtimeAdjustedBy       String?
@@ -1362,6 +1389,7 @@ model Payslip {
   netSalary                Decimal   @db.Decimal(10, 2)
   reimbursements           Decimal   @default(0) @db.Decimal(10, 2)
   shootSettlementBreakdown Json?
+  travelAllowanceBreakdown Json?
   dailyPayroll             Json?
   loanRecovery             Decimal   @default(0) @db.Decimal(10, 2)
   periodStart              DateTime? @db.Date
@@ -1381,6 +1409,8 @@ model Payslip {
   organization Organization   @relation(fields: [organizationId], references: [id])
   employee     Employee       @relation(fields: [employeeId], references: [id])
   expenses     ExpenseClaim[]
+  travelAllowanceRequests TravelAllowanceRequest[]
+  shootTravelAllowanceSettlements ShootSettlement[] @relation("ShootTravelAllowancePayslip")
 
   @@unique([employeeId, month, year])
   @@index([organizationId, month, year])
@@ -1388,6 +1418,55 @@ model Payslip {
   // `status` alone spans every tenant; payroll batches always filter by org too.
   @@index([organizationId, status])
   @@index([employeeId])
+}
+
+model TravelAllowanceRequest {
+  id                    String                @id @default(uuid())
+  organizationId        String
+  employeeId            String
+  branchId              String
+  travelDate            DateTime              @db.Date
+  locationName          String
+  purpose               String                @db.VarChar(1000)
+  travelHours           Decimal               @db.Decimal(5, 2)
+  monthlySalarySnapshot Decimal               @db.Decimal(12, 2)
+  payrollDaysSnapshot   Int
+  workingHoursSnapshot  Decimal               @db.Decimal(5, 2)
+  multiplierSnapshot    Decimal               @db.Decimal(4, 2)
+  allowanceAmount       Decimal               @db.Decimal(10, 2)
+  status                TravelAllowanceStatus @default(PENDING)
+  completedAt           DateTime?
+  reviewedBy            String?
+  reviewedAt            DateTime?
+  reviewNote            String?
+  paidAt                DateTime?
+  payslipId             String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee     Employee                 @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branch       Branch                   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  payslip      Payslip?                 @relation(fields: [payslipId], references: [id], onDelete: SetNull)
+  history      TravelAllowanceReview[]
+
+  @@unique([employeeId, branchId, travelDate])
+  @@index([organizationId, status, travelDate])
+  @@index([organizationId, employeeId, status])
+  @@index([payslipId])
+}
+
+model TravelAllowanceReview {
+  id        String   @id @default(uuid())
+  requestId String
+  actorId   String
+  action    String
+  note      String?
+  createdAt DateTime @default(now())
+
+  request TravelAllowanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
 }
 
 model PayslipTemplate {

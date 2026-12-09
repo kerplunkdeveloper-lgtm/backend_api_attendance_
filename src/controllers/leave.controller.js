@@ -40,6 +40,13 @@ class LeaveController {
     } catch (err) { return fail(res, err); }
   }
 
+  async adjustEmployeeLeaveGrant(req, res) {
+    try {
+      const result = await leaveService.adjustEmployeeLeaveGrant(req.user.organizationId, req.params.employeeId, req.body);
+      return res.status(200).json({ success: true, message: "Leave grant updated", data: result });
+    } catch (err) { return fail(res, err); }
+  }
+
   async getTeamLeaveBalances(req, res) {
     try {
       const result = await leaveService.getTeamLeaveBalanceSummaries(req.user.organizationId, req.query.year);

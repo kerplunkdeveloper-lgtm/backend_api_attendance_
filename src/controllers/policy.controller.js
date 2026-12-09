@@ -36,6 +36,8 @@ class PolicyController {
           breakDeductionMethod: result.breakDeductionMethod,
           lunchDeductionMethod: result.lunchDeductionMethod,
           maxPauseDeductionPerDay: result.maxPauseDeductionPerDay,
+          travelAllowanceEnabled: result.travelAllowanceEnabled,
+          travelAllowanceMultiplier: result.travelAllowanceMultiplier,
         },
       });
       return res

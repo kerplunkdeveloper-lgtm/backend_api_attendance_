@@ -1,0 +1,2 @@
+ALTER TABLE "Branch"
+ADD COLUMN "isTravelDestination" BOOLEAN NOT NULL DEFAULT true;

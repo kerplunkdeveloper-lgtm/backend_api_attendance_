@@ -8,6 +8,7 @@ const DEFAULT_POLICY = {
   probationMonths: 3,
   monthlyPaidLeaveDays: 1,
   paidLeaveCarryForward: true,
+  otCashPayoutEnabled: true,
   monthlyPermissionHours: 3,
   permissionRequiresProbation: true,
   payrollCycleStartDay: 1,
@@ -47,6 +48,8 @@ const DEFAULT_POLICY = {
   shootTravelOtMultiplier: 0.5,
   shootOtMultiplier: 1.5,
   shootOtSalaryBasis: "BASE_SALARY",
+  travelAllowanceEnabled: true,
+  travelAllowanceMultiplier: 1,
   weeklyOffDays: "0",
 };
 
@@ -97,6 +100,7 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   pauseAutoEndMinutes: Number(policy?.pauseAutoEndMinutes ?? DEFAULT_POLICY.pauseAutoEndMinutes),
   monthlyPaidLeaveDays: Number(policy?.monthlyPaidLeaveDays ?? DEFAULT_POLICY.monthlyPaidLeaveDays),
   paidLeaveCarryForward: Boolean(policy?.paidLeaveCarryForward ?? DEFAULT_POLICY.paidLeaveCarryForward),
+  otCashPayoutEnabled: Boolean(policy?.otCashPayoutEnabled ?? DEFAULT_POLICY.otCashPayoutEnabled),
   monthlyPermissionHours: Number(policy?.monthlyPermissionHours ?? DEFAULT_POLICY.monthlyPermissionHours),
   leaveEligibilityActive: Boolean(policy?.permissionRequiresProbation ?? true),
   shootRecoveryEnabled: Boolean(policy?.shootRecoveryEnabled ?? DEFAULT_POLICY.shootRecoveryEnabled),
@@ -106,6 +110,8 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   shootTravelOtMultiplier: Number(policy?.shootTravelOtMultiplier ?? DEFAULT_POLICY.shootTravelOtMultiplier),
   shootOtMultiplier: Number(policy?.shootOtMultiplier ?? DEFAULT_POLICY.shootOtMultiplier),
   shootOtSalaryBasis: String(policy?.shootOtSalaryBasis ?? DEFAULT_POLICY.shootOtSalaryBasis),
+  travelAllowanceEnabled: Boolean(policy?.travelAllowanceEnabled ?? DEFAULT_POLICY.travelAllowanceEnabled),
+  travelAllowanceMultiplier: Number(policy?.travelAllowanceMultiplier ?? DEFAULT_POLICY.travelAllowanceMultiplier),
   isDefault,
 });
 
@@ -125,8 +131,13 @@ class PolicyService {
       policy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: policySelect });
     } catch (error) {
       if (error?.code !== "P2022") throw error;
-      policy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: LEGACY_POLICY_SELECT });
-      return policy ? normalizePolicy(policy, organizationId) : normalizePolicy(DEFAULT_POLICY, organizationId, true);
+      try {
+        policy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: LEGACY_POLICY_SELECT });
+        return policy ? normalizePolicy(policy, organizationId) : normalizePolicy(DEFAULT_POLICY, organizationId, true);
+      } catch (legacyError) {
+        if (legacyError?.code !== "P2022") throw legacyError;
+        return normalizePolicy(DEFAULT_POLICY, organizationId, true);
+      }
     }
 
     if (!policy) {
@@ -146,6 +157,7 @@ class PolicyService {
       probationMonths,
       monthlyPaidLeaveDays,
       paidLeaveCarryForward,
+      otCashPayoutEnabled,
       monthlyPermissionHours,
       permissionRequiresProbation,
       leaveEligibilityActive,
@@ -186,6 +198,8 @@ class PolicyService {
       shootTravelOtMultiplier,
       shootOtMultiplier,
       shootOtSalaryBasis,
+      travelAllowanceEnabled,
+      travelAllowanceMultiplier,
       weeklyOffDays,
     } = data;
 
@@ -194,6 +208,7 @@ class PolicyService {
     if (probationMonths !== undefined) payload.probationMonths = boundedNumber("Probation months", probationMonths, { min: 0, max: 36, integer: true });
     if (monthlyPaidLeaveDays !== undefined) payload.monthlyPaidLeaveDays = boundedNumber("Monthly paid leave days", monthlyPaidLeaveDays, { min: 0, max: 31 });
     if (paidLeaveCarryForward !== undefined) payload.paidLeaveCarryForward = parseBoolean(paidLeaveCarryForward);
+    if (otCashPayoutEnabled !== undefined) payload.otCashPayoutEnabled = parseBoolean(otCashPayoutEnabled);
     if (monthlyPermissionHours !== undefined) payload.monthlyPermissionHours = boundedNumber("Monthly permission hours", monthlyPermissionHours, { min: 0, max: 100 });
     if (permissionRequiresProbation !== undefined) payload.permissionRequiresProbation = parseBoolean(permissionRequiresProbation);
     if (leaveEligibilityActive !== undefined) payload.permissionRequiresProbation = parseBoolean(leaveEligibilityActive);
@@ -234,6 +249,8 @@ class PolicyService {
     if (shootTravelOtMultiplier !== undefined) payload.shootTravelOtMultiplier = boundedNumber("Travel overtime multiplier", shootTravelOtMultiplier, { min: 0, max: 5 });
     if (shootOtMultiplier !== undefined) payload.shootOtMultiplier = boundedNumber("Shoot overtime multiplier", shootOtMultiplier, { min: 0, max: 5 });
     if (shootOtSalaryBasis !== undefined) payload.shootOtSalaryBasis = ["BASE_SALARY", "MONTHLY_CTC"].includes(String(shootOtSalaryBasis)) ? String(shootOtSalaryBasis) : DEFAULT_POLICY.shootOtSalaryBasis;
+    if (travelAllowanceEnabled !== undefined) payload.travelAllowanceEnabled = parseBoolean(travelAllowanceEnabled);
+    if (travelAllowanceMultiplier !== undefined) payload.travelAllowanceMultiplier = boundedNumber("Travel allowance multiplier", travelAllowanceMultiplier, { min: 0, max: 10 });
     if (weeklyOffDays !== undefined) payload.weeklyOffDays = normalizeWeeklyOffDays(weeklyOffDays);
 
     // Pause deductions are a payroll entitlement. Existing plan records expose
@@ -283,6 +300,8 @@ class PolicyService {
         delete legacyPayload.shootTravelOtMultiplier;
         delete legacyPayload.shootOtMultiplier;
         delete legacyPayload.shootOtSalaryBasis;
+        delete legacyPayload.travelAllowanceEnabled;
+        delete legacyPayload.travelAllowanceMultiplier;
         delete legacyPayload.breakDeductionEnabled;
         delete legacyPayload.lunchDeductionEnabled;
         delete legacyPayload.breakGraceMinutes;

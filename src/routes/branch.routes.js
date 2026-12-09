@@ -18,7 +18,7 @@ router.get("/:id", branchController.getById);
 // 3. POST /api/branches - Create branch (company admin only)
 router.post(
   "/",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   branchController.create,
 );
 
@@ -32,7 +32,7 @@ router.put(
 // 5. DELETE /api/branches/:id - Delete branch
 router.delete(
   "/:id",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   branchController.remove,
 );
 

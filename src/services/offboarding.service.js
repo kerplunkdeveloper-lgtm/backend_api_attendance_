@@ -788,8 +788,48 @@ class OffboardingService {
     const workedDaysInFinalMonth = finalMonth.days;
     const calculatedFinalSalary = finalMonth.amount;
 
-    // 2. Overtime Pay
-    const overtimePay = 0; // can be adjusted via customOverrides
+    // 2. Overtime Pay. Only cash minutes from an approved monthly allocation
+    // are payable here; permission, leave, and comp-off allocations are already
+    // credited as separate entitlements. Skip OT already included in a finalized
+    // payroll slip to avoid paying the same hours twice.
+    let calculatedOvertimePay = 0;
+    const finalMonthNumber = new Date(lwd).getUTCMonth() + 1;
+    const finalYear = new Date(lwd).getUTCFullYear();
+    if (policy.otCashPayoutEnabled !== false && prisma.overtimeAllocation?.findUnique) {
+      const allocation = await prisma.overtimeAllocation.findUnique({
+        where: { employeeId_month_year: { employeeId: employee.id, month: finalMonthNumber, year: finalYear } },
+        select: {
+          status: true,
+          cashMinutes: true,
+          settledCashMinutes: true,
+        },
+      });
+      if (allocation && (allocation.status === "APPROVED" || allocation.settledCashMinutes != null)) {
+        const cashMinutes = Math.max(0, Number(allocation.settledCashMinutes ?? allocation.cashMinutes ?? 0));
+        let alreadyPaid = false;
+        if (cashMinutes > 0 && prisma.payslip?.findFirst) {
+          const paidSlip = await prisma.payslip.findFirst({
+            where: {
+              organizationId,
+              employeeId: employee.id,
+              month: finalMonthNumber,
+              year: finalYear,
+              status: { in: ["APPROVED", "DISBURSED"] },
+            },
+            select: { id: true },
+          });
+          alreadyPaid = Boolean(paidSlip);
+        }
+        if (!alreadyPaid) {
+          const hourlyRate = dailyRate / 8;
+          const overtimeMultiplier = Number(salary?.overtimeRate) || 1.5;
+          calculatedOvertimePay = Math.round((cashMinutes / 60) * hourlyRate * overtimeMultiplier * 100) / 100;
+        }
+      }
+    }
+    const overtimePay = customOverrides.overtimePay !== undefined
+      ? Number(customOverrides.overtimePay)
+      : calculatedOvertimePay;
 
     // 3. Leave Encashment
     // Find unutilized paid leave balance (e.g. Privilege Leave / Paid Leave / Annual Leave)
