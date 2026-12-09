@@ -275,10 +275,10 @@ async function generatePayslipPdf(details) {
       text("SHOOT SETTLEMENT — INCLUDED IN PAYROLL", L + 10, curY + 8);
       shootSettlements.forEach((shoot, index) => {
         const rowY = curY + 21 + index * 18;
-        const claims = Number(shoot.approvedAllowanceAmount || 0) + Number(shoot.approvedExpenseAmount || 0);
+        const claims = Math.max(0, Number(shoot.approvedAllowanceAmount || 0) - Number(shoot.travelAllowanceAmount || 0)) + Number(shoot.approvedExpenseAmount || 0);
         doc.font("Helvetica").fontSize(7.5).fillColor(C.body);
-        text(`${shoot.shootName || "Shoot"} · ${Number(shoot.approvedShootMinutes || 0) / 60}h shoot · ${Number(shoot.travelMinutes || 0) / 60}h travel recorded`, L + 10, rowY, { width: W - 150, ellipsis: true });
-        text(`Claims ${formatInr(claims)}`, L, rowY, { width: W - 10, align: "right" });
+        text(`${shoot.shootName || "Shoot"} · ${Number(shoot.approvedShootMinutes || 0) / 60}h shoot · ${Number(shoot.travelMinutes || 0) / 60}h travel · allowance ${formatInr(shoot.travelAllowanceAmount || 0)}`, L + 10, rowY, { width: W - 150, ellipsis: true });
+        text(`Other claims ${formatInr(claims)}`, L, rowY, { width: W - 10, align: "right" });
       });
       curY += shootH + 12;
     }

@@ -46,6 +46,28 @@ const safeOptionalFindUnique = async (model, args) => {
   }
 };
 
+const markTravelAllowancesPaid = async (organizationId, payslipIds, actorId) => {
+  if (!payslipIds.length || !prisma.travelAllowanceRequest?.findMany) return 0;
+  const requests = await prisma.travelAllowanceRequest.findMany({
+    where: { organizationId, payslipId: { in: payslipIds }, status: "APPROVED" },
+    select: { id: true },
+  });
+  if (!requests.length) return 0;
+  const paidAt = new Date();
+  return prisma.$transaction(async (tx) => {
+    const changed = await tx.travelAllowanceRequest.updateMany({
+      where: { organizationId, id: { in: requests.map((row) => row.id) }, status: "APPROVED", payslipId: { in: payslipIds } },
+      data: { status: "PAID", paidAt },
+    });
+    if (changed.count && tx.travelAllowanceReview?.createMany) {
+      await tx.travelAllowanceReview.createMany({
+        data: requests.slice(0, changed.count).map((row) => ({ requestId: row.id, actorId: actorId || "SYSTEM", action: "PAID", note: "Included in a disbursed payslip" })),
+      });
+    }
+    return changed.count;
+  });
+};
+
 /** Mask a bank account so only the last 4 digits are shown on payslips. */
 const maskAccount = (value) => {
   const digits = String(value).replace(/\s+/g, "");
@@ -729,6 +751,29 @@ class PayrollService {
       permissionMinutesByKey.set(key, Number(permissionMinutesByKey.get(key) || 0) + minutes);
     });
 
+    // A manager-approved permission is paid attendance for the whole date,
+    // even when the employee has no punch record for that day. Preserve any
+    // existing attendance status so half-day leave and other classifications
+    // keep their established behavior.
+    for (const row of approvedPermissions) {
+      const key = toIsoKey(row.date);
+      if (!attendanceByKey.has(key)) {
+        const permissionMinutes = Math.min(
+          productiveMinutesForShift(employee.shift),
+          Number(permissionMinutesByKey.get(key) || 0),
+        );
+        const attendance = {
+          status: "PRESENT",
+          workingMinutes: Math.max(0, productiveMinutesForShift(employee.shift) - permissionMinutes),
+          overtimeMinutes: 0,
+          lateMinutes: 0,
+          virtualApprovedPermission: true,
+        };
+        attendanceByKey.set(key, attendance);
+        attendanceStatusByKey.set(key, attendance.status);
+      }
+    }
+
     const dayCounts = classifyPayrollDays({
       period: payrollPeriod,
       asOf: todayDate,
@@ -815,15 +860,20 @@ class PayrollService {
     try {
       approvedShootSettlements = await prisma.shootSettlement.findMany({
         where: { organizationId, employeeId, status: "APPROVED", payrollStatus: "READY", shootDate: { lte: payrollPeriod.end } },
-        select: { id: true, approvedShootMinutes: true, approvedShootOtMinutes: true, approvedTravelOtMinutes: true, approvedTravelOtAmount: true, approvedAllowanceAmount: true, approvedExpenseAmount: true, shootDate: true, shootRequest: { select: { shootName: true, location: true } } },
+        select: { id: true, approvedShootMinutes: true, approvedShootOtMinutes: true, approvedTravelOtMinutes: true, approvedTravelOtAmount: true, approvedAllowanceAmount: true, approvedExpenseAmount: true, travelMinutes: true, travelAllowanceAmount: true, travelAllowancePayslipId: true, travelLocationName: true, travelHoursSnapshot: true, shootDate: true, shootRequest: { select: { shootName: true, location: true } } },
       });
     } catch (error) {
       // A rollout may deploy the payroll code before the additive settlement table.
       // Keep existing payroll usable until the migration is applied.
       if (error?.code !== "P2021" && error?.code !== "P2022") throw error;
     }
-    // Travel minutes are recorded on the settlement only. They never contribute
-    // to overtime minutes or payroll amounts.
+    const approvedShootTravelAllowances = await safeOptionalFindMany(prisma.shootSettlement, {
+      where: { organizationId, employeeId, status: "APPROVED", travelAllowancePayslipId: null, travelAllowanceAmount: { gt: 0 }, shootDate: { lte: payrollPeriod.end } },
+      select: { id: true, shootDate: true, travelLocationName: true, travelHoursSnapshot: true, travelAllowanceAmount: true, shootRequest: { select: { location: true } } },
+      orderBy: { shootDate: "asc" },
+    });
+    // Travel minutes never contribute to overtime. A configured allowance is
+    // added separately as a location-based earning after settlement approval.
     totalOvertimeMinutes += approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0);
 
     // A reviewed monthly allocation is the source of truth for how approved OT
@@ -838,6 +888,13 @@ class PayrollService {
       // An allocation only covers this cycle's OT, so shoot OT carried over from
       // an earlier cycle is paid on top of it.
       totalOvertimeMinutes += approvedShootSettlements.reduce((sum, row) => new Date(row.shootDate) < payrollPeriod.start ? sum + Number(row.approvedShootOtMinutes || 0) : sum, 0);
+    }
+
+    // With cash payout off, regular OT that was not converted to permission,
+    // leave or comp-off is not paid; it closes with the month. Shoot OT has its
+    // own settlement flow and is still paid.
+    if (policy.otCashPayoutEnabled === false) {
+      totalOvertimeMinutes = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0);
     }
 
     const overtimeHours = round2(totalOvertimeMinutes / 60);
@@ -888,7 +945,45 @@ class PayrollService {
       },
     });
 
-    const shootReimbursements = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedAllowanceAmount || 0) + Number(row.approvedExpenseAmount || 0), 0);
+    // Approved location-based travel allowance is a separate earning. It is
+    // linked to the generated payslip before approval so two payroll runs
+    // cannot claim the same request. Travel hours never feed overtime minutes.
+    const approvedTravelAllowances = await safeOptionalFindMany(prisma.travelAllowanceRequest, {
+      where: {
+        organizationId,
+        employeeId,
+        status: "APPROVED",
+        payslipId: null,
+        OR: [
+          { travelDate: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
+          { travelDate: { lt: payrollPeriod.start }, reviewedAt: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
+        ],
+      },
+      select: { id: true, travelDate: true, locationName: true, travelHours: true, allowanceAmount: true },
+      orderBy: { travelDate: "asc" },
+    });
+    const shootTravelAllowance = money.sum(...approvedShootTravelAllowances.map((row) => row.travelAllowanceAmount || 0));
+    const travelAllowance = money.sum(...approvedTravelAllowances.map((row) => row.allowanceAmount), shootTravelAllowance);
+    const travelAllowanceBreakdown = [
+      ...approvedTravelAllowances.map((row) => ({
+      id: row.id,
+      date: row.travelDate,
+      location: row.locationName,
+      hours: Number(row.travelHours),
+      amount: Number(row.allowanceAmount),
+      source: "LOCATION_REQUEST",
+    })),
+      ...approvedShootTravelAllowances.map((row) => ({
+        id: row.id,
+        date: row.shootDate,
+        location: row.travelLocationName || row.shootRequest?.location || "Shoot travel",
+        hours: Number(row.travelHoursSnapshot || 0),
+        amount: Number(row.travelAllowanceAmount),
+        source: "SHOOT_SETTLEMENT",
+      })),
+    ];
+
+    const shootReimbursements = approvedShootSettlements.reduce((sum, row) => sum + Math.max(0, Number(row.approvedAllowanceAmount || 0) - Number(row.travelAllowanceAmount || 0)) + Number(row.approvedExpenseAmount || 0), 0);
     const reimbursements = money.sum(...approvedExpenses.map((exp) => exp.amount), shootReimbursements);
 
     const loanService = require("./loan.service");
@@ -901,7 +996,7 @@ class PayrollService {
     });
     const loanRecovery = money.round(loanPreview.total || 0);
 
-    const grossSalary = money.sum(baseSalary, allowancesTotal, overtimePay);
+    const grossSalary = money.sum(baseSalary, allowancesTotal, overtimePay, travelAllowance);
     const netSalary = money.atLeastZero(
       money.subtract(
         money.sum(money.subtract(grossSalary, deductionsTotal), reimbursements),
@@ -987,6 +1082,7 @@ class PayrollService {
         hourlyRate: money.round(hourlyRate),
         dailyRate: money.round(dailyRate),
         overtimePay,
+        travelAllowance,
         grossSalary,
       },
       deductions: {
@@ -1018,13 +1114,18 @@ class PayrollService {
         shootDate: settlement.shootDate,
         shootName: settlement.shootRequest?.shootName || "Shoot",
         location: settlement.shootRequest?.location || null,
+        travelMinutes: Number(settlement.travelMinutes || 0),
         approvedShootMinutes: Number(settlement.approvedShootMinutes || 0),
         approvedShootOtMinutes: Number(settlement.approvedShootOtMinutes || 0),
         approvedTravelOtMinutes: Number(settlement.approvedTravelOtMinutes || 0),
         approvedTravelOtAmount: Number(settlement.approvedTravelOtAmount || 0),
         approvedAllowanceAmount: Number(settlement.approvedAllowanceAmount || 0),
         approvedExpenseAmount: Number(settlement.approvedExpenseAmount || 0),
+        travelLocationName: settlement.travelLocationName || null,
+        travelHoursSnapshot: Number(settlement.travelHoursSnapshot || 0),
+        travelAllowanceAmount: settlement.travelAllowancePayslipId ? 0 : Number(settlement.travelAllowanceAmount || 0),
       })),
+      approvedTravelAllowances: travelAllowanceBreakdown,
       netSalary,
     };
   }
@@ -1161,7 +1262,7 @@ class PayrollService {
     // Load the run once and clear all recyclable links in bulk before calculating.
     const existingPayslips = await prisma.payslip.findMany({
       where: { organizationId, month: m, year: y },
-      select: { id: true, employeeId: true, status: true, shootSettlementBreakdown: true },
+      select: { id: true, employeeId: true, status: true, shootSettlementBreakdown: true, travelAllowanceBreakdown: true },
     });
     const recyclablePayslips = existingPayslips.filter((payslip) => !LOCKED_PAYSLIP_STATUSES.includes(payslip.status));
     if (recyclablePayslips.length) {
@@ -1169,6 +1270,8 @@ class PayrollService {
       // Release exactly what these payslips paid. A settlement can be paid in a
       // later cycle than its shoot date, so the date cannot identify it.
       const paidSettlementIds = recyclablePayslips.flatMap((payslip) => (Array.isArray(payslip.shootSettlementBreakdown) ? payslip.shootSettlementBreakdown : []).map((item) => item.id).filter(Boolean));
+      const paidTravelAllowanceIds = recyclablePayslips.flatMap((payslip) => (Array.isArray(payslip.travelAllowanceBreakdown) ? payslip.travelAllowanceBreakdown : []).map((item) => item.id).filter(Boolean));
+      const shootTravelAllowanceIds = recyclablePayslips.flatMap((payslip) => (Array.isArray(payslip.travelAllowanceBreakdown) ? payslip.travelAllowanceBreakdown : []).filter((item) => item.source === "SHOOT_SETTLEMENT").map((item) => item.id).filter(Boolean));
       await Promise.all([
         prisma.expenseClaim.updateMany({
           where: { organizationId, payslipId: { in: recyclableIds } },
@@ -1178,6 +1281,14 @@ class PayrollService {
           where: { organizationId, id: { in: paidSettlementIds }, payrollStatus: "PROCESSED" },
           data: { payrollStatus: "READY" },
         }),
+        prisma.travelAllowanceRequest?.updateMany ? prisma.travelAllowanceRequest.updateMany({
+          where: { organizationId, id: { in: paidTravelAllowanceIds }, payslipId: { in: recyclableIds }, status: "APPROVED" },
+          data: { payslipId: null },
+        }) : Promise.resolve({ count: 0 }),
+        prisma.shootSettlement?.updateMany ? prisma.shootSettlement.updateMany({
+          where: { organizationId, id: { in: shootTravelAllowanceIds }, travelAllowancePayslipId: { in: recyclableIds }, status: "APPROVED" },
+          data: { travelAllowancePayslipId: null },
+        }) : Promise.resolve({ count: 0 }),
       ]);
     }
     // Calculation is read-heavy and independent per employee. Calculate in
@@ -1238,6 +1349,7 @@ class PayrollService {
         otherAllowance: payroll.salaryBreakdown.otherAllowance || 0,
         allowancesTotal: payroll.salaryBreakdown.allowancesTotal,
         overtimePay: payroll.salaryBreakdown.overtimePay,
+        travelAllowance: payroll.salaryBreakdown.travelAllowance || 0,
         overtimePayOverride: null,
         overtimeAdjustmentNote: null,
         overtimeAdjustedBy: null,
@@ -1258,6 +1370,7 @@ class PayrollService {
         deductionsTotal: deductionsWithTds,
         reimbursements: payroll.reimbursements || 0,
         shootSettlementBreakdown: payroll.approvedShootSettlements || [],
+        travelAllowanceBreakdown: payroll.approvedTravelAllowances || [],
         dailyPayroll: payroll.dailyPayroll || [],
         netSalary: netAfterTds,
         status: "PENDING_APPROVAL",
@@ -1298,6 +1411,27 @@ class PayrollService {
         const settlementIds = payroll.approvedShootSettlements?.map((settlement) => settlement.id) || [];
         if (settlementIds.length) {
           await tx.shootSettlement.updateMany({ where: { id: { in: settlementIds }, organizationId, payrollStatus: "READY" }, data: { payrollStatus: "PROCESSED" } });
+        }
+
+        const shootTravelAllowanceIds = payroll.approvedTravelAllowances?.filter((request) => request.source === "SHOOT_SETTLEMENT").map((request) => request.id) || [];
+        if (shootTravelAllowanceIds.length) {
+          const linked = await tx.shootSettlement.updateMany({
+            where: { id: { in: shootTravelAllowanceIds }, organizationId, status: "APPROVED", travelAllowancePayslipId: null },
+            data: { travelAllowancePayslipId: created.id },
+          });
+          if (linked.count !== shootTravelAllowanceIds.length) {
+            throw Object.assign(new Error("A shoot travel allowance was already linked to another payslip; refresh payroll and try again."), { statusCode: 409 });
+          }
+        }
+        const locationTravelRequestIds = payroll.approvedTravelAllowances?.filter((request) => request.source !== "SHOOT_SETTLEMENT").map((request) => request.id) || [];
+        if (locationTravelRequestIds.length) {
+          const linked = await tx.travelAllowanceRequest.updateMany({
+            where: { id: { in: locationTravelRequestIds }, organizationId, status: "APPROVED", payslipId: null },
+            data: { payslipId: created.id },
+          });
+          if (linked.count !== locationTravelRequestIds.length) {
+            throw Object.assign(new Error("A travel allowance request was already linked to another payslip; regenerate after refreshing payroll."), { statusCode: 409 });
+          }
         }
 
         if (payroll.attendanceSummary?.overtimeAllocation?.id) {
@@ -1592,6 +1726,14 @@ class PayrollService {
       },
     });
 
+    if (updated.count > 0) {
+      const disbursedSlips = await prisma.payslip.findMany({
+        where: { organizationId, month: m, year: y, status: "DISBURSED" },
+        select: { id: true },
+      });
+      await markTravelAllowancesPaid(organizationId, disbursedSlips.map((slip) => slip.id), adminUserId);
+    }
+
     // Asynchronously dispatch Email & WhatsApp notifications to all employees in disbursed batch
     if (updated.count > 0) {
       prisma.payslip
@@ -1683,6 +1825,7 @@ class PayrollService {
         remarks: remarks || "Distributed individually via payroll",
       },
     });
+    await markTravelAllowancesPaid(organizationId, [payslipId], adminUserId);
 
     const empName = `${existing.employee.firstName} ${existing.employee.lastName || ""}`.trim();
     const email = existing.employee.user?.email;
@@ -1758,12 +1901,28 @@ class PayrollService {
           where: { organizationId, payslipId },
           data: { payslipId: null, status: "APPROVED" },
         });
+        await tx.travelAllowanceRequest?.updateMany?.({
+          where: { organizationId, payslipId, status: "APPROVED" },
+          data: { payslipId: null },
+        });
+        await tx.shootSettlement?.updateMany?.({
+          where: { organizationId, travelAllowancePayslipId: payslipId, status: "APPROVED" },
+          data: { travelAllowancePayslipId: null },
+        });
       }
 
-      return tx.payslip.update({
+      const updated = await tx.payslip.update({
         where: { id: payslipId },
         data,
       });
+      if (status === "DISBURSED" && tx.travelAllowanceRequest?.findMany) {
+        const requests = await tx.travelAllowanceRequest.findMany({ where: { organizationId, payslipId, status: "APPROVED" }, select: { id: true } });
+        if (requests.length) {
+          await tx.travelAllowanceRequest.updateMany({ where: { id: { in: requests.map((row) => row.id) }, organizationId, status: "APPROVED" }, data: { status: "PAID", paidAt: new Date() } });
+          if (tx.travelAllowanceReview?.createMany) await tx.travelAllowanceReview.createMany({ data: requests.map((row) => ({ requestId: row.id, actorId: adminUserId || "SYSTEM", action: "PAID", note: "Included in a disbursed payslip" })) });
+        }
+      }
+      return updated;
     });
   }
 
@@ -1807,7 +1966,7 @@ class PayrollService {
     const allowancesTotal = existing.allowancesTotal != null
       ? existing.allowancesTotal
       : money.sum(existing.hra, existing.transport, existing.special, existing.otherAllowance);
-    const grossSalary = money.sum(existing.baseSalary, allowancesTotal, amount);
+    const grossSalary = money.sum(existing.baseSalary, allowancesTotal, amount, existing.travelAllowance || 0);
     const netSalary = money.atLeastZero(
       money.sum(money.subtract(grossSalary, existing.deductionsTotal), existing.reimbursements),
     );
@@ -1865,7 +2024,7 @@ class PayrollService {
     ];
     const monthName = monthNames[payslip.month - 1];
 
-    const gross = Number(payslip.grossSalary || (Number(payslip.baseSalary) + Number(payslip.allowancesTotal) + Number(payslip.overtimePay)));
+    const gross = Number(payslip.grossSalary || (Number(payslip.baseSalary) + Number(payslip.allowancesTotal) + Number(payslip.overtimePay) + Number(payslip.travelAllowance || 0)));
     const net = Number(payslip.netSalary);
 
     const storedTemplate = await prisma.payslipTemplate.findUnique({
@@ -1896,6 +2055,7 @@ class PayrollService {
       { label: "Special Allowance", amount: Number(payslip.special || 0), category: "ALLOWANCE" },
       ...(Number(payslip.otherAllowance || 0) > 0 ? [{ label: "Other Allowance", amount: Number(payslip.otherAllowance), category: "ALLOWANCE" }] : []),
       ...(Number(payslip.overtimePay || 0) > 0 ? [{ label: `Overtime Pay (${payslip.overtimeHours} hrs)`, amount: Number(payslip.overtimePay), category: "OVERTIME" }] : []),
+      ...(Number(payslip.travelAllowance || 0) > 0 ? [{ label: "Location-based Travel Allowance", amount: Number(payslip.travelAllowance), category: "TRAVEL_ALLOWANCE" }] : []),
       ...(Number(payslip.reimbursements || 0) > 0 ? [{ label: "Approved Expense Reimbursements", amount: Number(payslip.reimbursements), category: "REIMBURSEMENT" }] : []),
     ];
 
@@ -2045,6 +2205,7 @@ class PayrollService {
         permissionDeduction: Number(payslip.permissionDeduction || 0),
       },
       shootSettlements: Array.isArray(payslip.shootSettlementBreakdown) ? payslip.shootSettlementBreakdown : [],
+      travelAllowances: Array.isArray(payslip.travelAllowanceBreakdown) ? payslip.travelAllowanceBreakdown : [],
       loanRecoveryDetails,
       dailyPayroll: Array.isArray(payslip.dailyPayroll) ? payslip.dailyPayroll : [],
       rates: {
@@ -2109,6 +2270,7 @@ class PayrollService {
     let totalNet = 0;
     let totalDeductions = 0;
     let totalOvertimePay = 0;
+    let totalTravelAllowance = 0;
     let totalPf = 0;
     let totalEsi = 0;
     let totalPt = 0;
@@ -2120,10 +2282,11 @@ class PayrollService {
     const bankAdvice = [];
 
     payslips.forEach((p) => {
-      const gross = Number(p.grossSalary || (Number(p.baseSalary) + Number(p.allowancesTotal) + Number(p.overtimePay)));
+      const gross = Number(p.grossSalary || (Number(p.baseSalary) + Number(p.allowancesTotal) + Number(p.overtimePay) + Number(p.travelAllowance || 0)));
       const net = Number(p.netSalary);
       const deductions = Number(p.deductionsTotal);
       const ot = Number(p.overtimePay || 0);
+      const travelAllowance = Number(p.travelAllowance || 0);
       const pf = Number(p.pfDeduction || 0);
       const esi = Number(p.esiDeduction || 0);
       const pt = Number(p.ptDeduction || 0);
@@ -2132,6 +2295,7 @@ class PayrollService {
       totalNet += net;
       totalDeductions += deductions;
       totalOvertimePay += ot;
+      totalTravelAllowance += travelAllowance;
       totalPf += pf;
       totalEsi += esi;
       totalPt += pt;
@@ -2139,11 +2303,12 @@ class PayrollService {
       // Department aggregation
       const deptName = p.employee?.department?.name || "General Management";
       if (!deptMap[deptName]) {
-        deptMap[deptName] = { department: deptName, employeeCount: 0, grossTotal: 0, netTotal: 0 };
+        deptMap[deptName] = { department: deptName, employeeCount: 0, grossTotal: 0, netTotal: 0, travelAllowanceTotal: 0 };
       }
       deptMap[deptName].employeeCount += 1;
       deptMap[deptName].grossTotal += gross;
       deptMap[deptName].netTotal += net;
+      deptMap[deptName].travelAllowanceTotal += travelAllowance;
 
       // Bank advice row
       bankAdvice.push({
@@ -2157,6 +2322,7 @@ class PayrollService {
           : null,
         ifsc: p.employee?.bankIfsc || null,
         grossSalary: gross,
+        travelAllowance,
         deductionsTotal: deductions,
         netDisbursed: net,
         status: p.status,
@@ -2187,6 +2353,7 @@ class PayrollService {
         totalNet: Math.round(totalNet),
         totalDeductions: Math.round(totalDeductions),
         totalOvertimePay: Math.round(totalOvertimePay),
+        totalTravelAllowance: Math.round(totalTravelAllowance),
         averageNetSalary: totalEmployees > 0 ? Math.round(totalNet / totalEmployees) : 0,
       },
       departmentBreakdown,

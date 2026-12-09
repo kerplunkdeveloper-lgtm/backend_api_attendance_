@@ -3,6 +3,7 @@ const policyService = require("./policy.service");
 const auditService = require("./audit.service");
 const notificationService = require("./notification.service");
 const notificationDelivery = require("./notification-delivery.service");
+const travelAllowanceService = require("./travel-allowance.service");
 
 const REVIEWERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 const fail = (message, statusCode = 400) => { const error = new Error(message); error.statusCode = statusCode; return error; };
@@ -66,7 +67,19 @@ class ShootSettlementService {
 
     const travelStart = body.travelStart ? new Date(body.travelStart) : null;
     const travelEnd = body.travelEnd ? new Date(body.travelEnd) : null;
-    const enteredTravelMinutes = body.travelMinutes !== undefined && body.travelMinutes !== null ? Math.round(number(body.travelMinutes)) : null;
+    const travelBranchId = String(body.travelBranchId || "").trim() || null;
+    let travelCalculation = null;
+    if (travelBranchId) {
+      travelCalculation = await travelAllowanceService.calculateForEmployee(organizationId, employee.id, travelBranchId, shootDate);
+      const existingTravelRequest = await prisma.travelAllowanceRequest.findFirst({
+        where: { organizationId, employeeId: employee.id, branchId: travelBranchId, travelDate: shootDate, status: { not: "REJECTED" } },
+        select: { id: true },
+      });
+      if (existingTravelRequest) throw fail("This trip already has a separate travel allowance request.", 409);
+    }
+    const enteredTravelMinutes = travelCalculation
+      ? Math.round(travelCalculation.travelHours * 60)
+      : body.travelMinutes !== undefined && body.travelMinutes !== null ? Math.round(number(body.travelMinutes)) : null;
     if (enteredTravelMinutes !== null && enteredTravelMinutes <= 0) throw fail("Enter total travel hours greater than zero.");
     if (enteredTravelMinutes === null && (!travelStart || !travelEnd || Number.isNaN(travelStart.getTime()) || Number.isNaN(travelEnd.getTime()) || travelEnd <= travelStart)) throw fail("Enter total travel hours.");
     const travelMinutes = enteredTravelMinutes ?? minutesBetween(travelStart, travelEnd);
@@ -85,17 +98,23 @@ class ShootSettlementService {
     const recoveryLeaveEligible = Boolean(policy.shootRecoveryEnabled && returnedNextDay && totalDutyMinutes >= Number(policy.shootRecoveryThresholdMinutes || 720));
     const companyMinutes = companyWorkingMinutes(employee.shift);
     const shootOvertimeMinutes = returnedNextDay ? Math.max(0, shootMinutes - companyMinutes) : 0;
-    // Travel is recorded as evidence only. It is never converted into overtime.
+    // Configured travel time determines the separate location allowance; it is never overtime.
     const travelOvertimeMinutes = 0;
+    const allowanceItems = normalizeItems(body.allowances, "Allowance").filter((item) => item.category.toLowerCase() !== "location-based travel allowance");
+    if (travelCalculation?.allowanceAmount > 0) allowanceItems.push({ category: "Location-based Travel Allowance", amount: travelCalculation.allowanceAmount, note: `${travelCalculation.branch.name} · ${travelCalculation.travelHours} configured travel hours` });
     const data = {
       organizationId, employeeId: employee.id, shootRequestId: shootRequest.id, attendanceId: returnedAttendance.id || null, shootDate, shootStart, shootEnd,
       travelStart, travelEnd,
+      travelBranchId: travelCalculation?.branch.id || null,
+      travelLocationName: travelCalculation?.branch.name || null,
+      travelHoursSnapshot: travelCalculation?.travelHours ?? null,
+      travelAllowanceAmount: travelCalculation?.allowanceAmount ?? null,
       returnedNextDay, shootMinutes, travelMinutes, shootOvertimeMinutes,
       travelOvertimeMinutes,
       totalDutyMinutes, recoveryLeaveEligible, recoveryLeaveRequested: Boolean(body.recoveryLeaveRequested && recoveryLeaveEligible),
       recoveryLeaveStatus: null, recoveryLeaveDate: body.recoveryLeaveDate ? dateOnly(body.recoveryLeaveDate) : null,
-      allowances: normalizeItems(body.allowances, "Allowance"), expenses: normalizeItems(body.expenses, "Expense"), employeeNote: clean(body.employeeNote, 1000) || null,
-      // Travel time remains record-only evidence.
+      allowances: allowanceItems, expenses: normalizeItems(body.expenses, "Expense"), employeeNote: clean(body.employeeNote, 1000) || null,
+      // Configured travel allowance is stored with the settlement for payroll after approval.
       overtimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
       overtimeReviewNote: null, overtimeReviewedBy: null, overtimeReviewedAt: null,
       shootOvertimeStatus: shootOvertimeMinutes > 0 ? "PENDING" : "APPROVED",
@@ -108,7 +127,7 @@ class ShootSettlementService {
     const saved = existing
       ? await prisma.shootSettlement.update({ where: { id: existing.id }, data })
       : await prisma.shootSettlement.create({ data });
-    await audit(organizationId, userId, "CREATE", saved, "SHOOT_SETTLEMENT_SUBMITTED", { shootMinutes, travelMinutes });
+    await audit(organizationId, userId, "CREATE", saved, "SHOOT_SETTLEMENT_SUBMITTED", { shootMinutes, travelMinutes, travelBranchId: data.travelBranchId, travelAllowanceAmount: data.travelAllowanceAmount });
     await notificationService.notifyReviewersOfRequest({ organizationId, employeeId: employee.id, title: "Shoot settlement approval required", summary: "submitted a shoot settlement. Open Approvals to review it.", type: "APPROVAL" });
     return saved;
   }
@@ -164,7 +183,8 @@ class ShootSettlementService {
     const submittedExpenseAmount = Math.round(sumItems(row.expenses) * 100) / 100;
     const approvedShootMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootMinutes, row.shootMinutes))), Math.max(0, row.shootMinutes));
     const approvedTravelOtMinutes = 0;
-    const approvedAllowanceAmount = Math.min(Math.max(0, Math.round(number(body.approvedAllowanceAmount, submittedAllowanceAmount) * 100) / 100), submittedAllowanceAmount);
+    const configuredTravelAllowance = Math.max(0, number(row.travelAllowanceAmount));
+    const approvedAllowanceAmount = Math.min(Math.max(configuredTravelAllowance, Math.round(number(body.approvedAllowanceAmount, submittedAllowanceAmount) * 100) / 100), submittedAllowanceAmount);
     const approvedExpenseAmount = Math.min(Math.max(0, Math.round(number(body.approvedExpenseAmount, submittedExpenseAmount) * 100) / 100), submittedExpenseAmount);
     const salary = row.employee.salaryStructure;
     const salaryBase = policy.shootOtSalaryBasis === "MONTHLY_CTC" ? number(salary?.monthlyCtc) : number(salary?.baseSalary);

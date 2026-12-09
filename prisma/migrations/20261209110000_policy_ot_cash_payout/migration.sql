@@ -1,0 +1,1 @@
+ALTER TABLE "AttendancePolicy" ADD COLUMN IF NOT EXISTS "otCashPayoutEnabled" BOOLEAN NOT NULL DEFAULT true;

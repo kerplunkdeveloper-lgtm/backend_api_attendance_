@@ -98,8 +98,9 @@ const calendarMonthsInclusive = (from, to) => {
 };
 
 /**
- * Paid leave and permissions open on a month start: the 1st on or after the day
- * probation ends. Without probation they open on the joining date.
+ * Paid leave and permissions open on the day probation ends (joining date plus
+ * the probation months), and that calendar month is the first one accrued.
+ * Without probation they open on the joining date.
  */
 const probationEligibleFrom = (joinedAt, probationMonths) => {
   const joined = new Date(joinedAt);
@@ -110,7 +111,7 @@ const probationEligibleFrom = (joinedAt, probationMonths) => {
   // Clamp short months: 30 Nov + 3 months ends on the last day of February.
   const endMonth = month + probationMonths;
   const endDay = Math.min(day, new Date(Date.UTC(year, endMonth + 1, 0)).getUTCDate());
-  return new Date(Date.UTC(year, endDay === 1 ? endMonth : endMonth + 1, 1));
+  return new Date(Date.UTC(year, endMonth, endDay));
 };
 
 const laterDate = (...dates) => dates
@@ -213,7 +214,7 @@ class LeaveService {
     };
   }
 
-  async assertMonthlyPaidLeaveAvailable({ db = prisma, employee, organizationId, eligibility, leaveDate, requestedDays, excludeRequestId = null }) {
+  async assertMonthlyPaidLeaveAvailable({ db = prisma, employee, organizationId, eligibility, leaveDate, requestedDays, excludeRequestId = null, grantedDays = 0 }) {
     const status = await this.getMonthlyPaidLeaveStatus({
       db,
       employee,
@@ -223,7 +224,7 @@ class LeaveService {
       excludeRequestId,
       eligibilityActive: eligibility.leaveEligibilityActive,
     });
-    if (status.remainingDays < requestedDays) {
+    if (status.remainingDays + Math.max(0, grantedDays) < requestedDays) {
       const error = new Error(
         `Monthly paid leave limit exceeded. Available: ${status.remainingDays} day(s); requested: ${requestedDays} day(s). Unused monthly paid leave carries forward.`
       );
@@ -426,16 +427,18 @@ class LeaveService {
         const pendingDays = Number(pending._sum.totalDays || 0);
         // Paid leave is released month by month, so only what has been released
         // (and not yet used) can be taken now, whatever the yearly quota says.
+        const granted = Number(balance.grantedDays || 0);
         const released = isMonthlyReleased(type) && parseInt(year) === new Date().getFullYear()
-          ? monthlyPaidLeave.remainingDays
+          ? monthlyPaidLeave.remainingDays + granted
           : Number.POSITIVE_INFINITY;
-        const remaining = Math.max(0, Math.min(allocated - used - pendingDays, released));
+        const remaining = Math.max(0, Math.min(allocated + granted - used - pendingDays, released));
 
         return {
           id: balance.id,
           leaveType: type,
           year: balance.year,
           allocatedDays: allocated,
+          grantedDays: granted,
           usedDays: used,
           pendingDays,
           remainingDays: remaining,
@@ -445,6 +448,41 @@ class LeaveService {
     );
 
     return { employee: { id: employee.id, firstName: employee.firstName, lastName: employee.lastName, employeeCode: employee.employeeCode, department: employee.department }, year: parseInt(year), balances };
+  }
+
+  /**
+   * Adds (or, with a negative number, removes) granted days for one employee's
+   * leave type. The grant is usable at once and the total can never go below 0.
+   */
+  async adjustEmployeeLeaveGrant(organizationId, employeeId, { leaveTypeId, days, year } = {}) {
+    const delta = Number(days);
+    if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 365) {
+      throw Object.assign(new Error("Enter the number of days to add or remove (for example 2 or -1)"), { statusCode: 400 });
+    }
+    if (Math.round(delta * 2) !== delta * 2) {
+      throw Object.assign(new Error("Days must be a whole or half day"), { statusCode: 400 });
+    }
+    const targetYear = Number.parseInt(year, 10) || new Date().getFullYear();
+    const [employee, leaveType] = await Promise.all([
+      prisma.employee.findFirst({ where: { id: employeeId, organizationId, deletedAt: null }, select: { id: true } }),
+      prisma.leaveType.findFirst({ where: { id: leaveTypeId, organizationId, isActive: true }, select: { id: true, daysAllowed: true, isPaid: true } }),
+    ]);
+    if (!employee) throw Object.assign(new Error("Employee not found"), { statusCode: 404 });
+    if (!leaveType) throw Object.assign(new Error("Leave type not found"), { statusCode: 404 });
+    if (!leaveType.isPaid) throw Object.assign(new Error("Only paid leave types can be granted"), { statusCode: 400 });
+
+    return prisma.$transaction(async (tx) => {
+      const key = { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year: targetYear } };
+      const current = await tx.leaveBalance.upsert({
+        where: key,
+        update: {},
+        create: { organizationId, employeeId, leaveTypeId, year: targetYear, allocatedDays: leaveType.daysAllowed, usedDays: 0, grantedDays: 0 },
+      });
+      const next = Number(current.grantedDays || 0) + delta;
+      if (next < 0) throw Object.assign(new Error(`Cannot remove ${Math.abs(delta)} day(s); only ${Number(current.grantedDays || 0)} granted day(s) exist`), { statusCode: 400 });
+      if (next > 99) throw Object.assign(new Error("Granted days cannot exceed 99"), { statusCode: 400 });
+      return tx.leaveBalance.update({ where: key, data: { grantedDays: next } });
+    });
   }
 
   async getDepartmentConflicts(organizationId, employeeId, startDate, endDate) {
@@ -738,12 +776,6 @@ class LeaveService {
     // Check balance for paid leaves
     if (leaveType.isPaid) {
       const isOtLeave = isOtLeaveType(leaveType);
-      const eligibleOnStartDate = !eligibility.leaveEligibilityActive || start >= new Date(eligibility.eligibleFrom);
-      if (!isOtLeave && !eligibleOnStartDate) {
-        const error = new Error(`Paid leave becomes available after the ${eligibility.probationMonths}-month eligibility period. ${eligibility.remainingDays} day(s) remaining.`);
-        error.statusCode = 400;
-        throw error;
-      }
       const currentYear = start.getUTCFullYear();
       const balance = await prisma.leaveBalance.findUnique({
         where: {
@@ -754,6 +786,14 @@ class LeaveService {
           },
         },
       });
+      const grantedDays = Number(balance?.grantedDays || 0);
+      const eligibleOnStartDate = !eligibility.leaveEligibilityActive || start >= new Date(eligibility.eligibleFrom);
+      // HR-granted days are usable during probation; only the grant is spendable then.
+      if (!isOtLeave && !eligibleOnStartDate && grantedDays <= 0) {
+        const error = new Error(`Paid leave becomes available after the ${eligibility.probationMonths}-month eligibility period. ${eligibility.remainingDays} day(s) remaining.`);
+        error.statusCode = 400;
+        throw error;
+      }
 
       // Days already committed to other pending requests are reserved — without
       // this, several pending requests can each pass the check and collectively
@@ -773,7 +813,7 @@ class LeaveService {
       const pendingDays = Number(pending._sum.totalDays || 0);
       const allocated = balance ? Number(balance.allocatedDays) : leaveType.daysAllowed;
       const used = balance ? Number(balance.usedDays) : 0;
-      const remaining = allocated - used - pendingDays;
+      const remaining = allocated + grantedDays - used - pendingDays;
 
       if (remaining < calculatedDays) {
         const error = new Error(
@@ -792,6 +832,7 @@ class LeaveService {
           eligibility,
           leaveDate: end,
           requestedDays: calculatedDays,
+          grantedDays,
         });
       }
     }
@@ -958,7 +999,7 @@ class LeaveService {
       this.getLeaveTypes(organizationId),
       prisma.leaveBalance.findMany({
         where: { organizationId, employeeId: { in: employeeIds }, year: targetYear },
-        select: { employeeId: true, leaveTypeId: true, allocatedDays: true, usedDays: true },
+        select: { employeeId: true, leaveTypeId: true, allocatedDays: true, usedDays: true, grantedDays: true },
       }),
       // Keep this as one batched read rather than one balance request per row.
       // A few deployed Prisma clients do not expose groupBy consistently.
@@ -1029,20 +1070,22 @@ class LeaveService {
       let paidRemainingDays = 0;
       let unpaidRemainingDays = 0;
       let releasedPoolDays = 0;
+      let grantedPoolDays = 0;
       const remainingByCode = {};
       for (const type of leaveTypes) {
         const balance = balanceByKey.get(`${employeeId}:${type.id}`);
         const allocated = Number(balance?.allocatedDays ?? type.daysAllowed ?? 0);
         const used = Number(balance?.usedDays ?? 0);
         const pendingDays = pendingByKey.get(`${employeeId}:${type.id}`) || 0;
-        const released = isMonthlyReleased(type) ? releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY : Number.POSITIVE_INFINITY;
-        const remaining = Math.max(0, Math.min(allocated - used - pendingDays, released));
+        const granted = Number(balance?.grantedDays ?? 0);
+        const released = isMonthlyReleased(type) ? (releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY) + granted : Number.POSITIVE_INFINITY;
+        const remaining = Math.max(0, Math.min(allocated + granted - used - pendingDays, released));
         if (type.code) remainingByCode[String(type.code).toUpperCase()] = remaining;
-        if (isMonthlyReleased(type)) releasedPoolDays += remaining;
+        if (isMonthlyReleased(type)) { releasedPoolDays += remaining; grantedPoolDays += granted; }
         else if (type.isPaid) paidRemainingDays += remaining;
         else unpaidRemainingDays += remaining;
       }
-      paidRemainingDays += Math.min(releasedPoolDays, releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY);
+      paidRemainingDays += Math.min(releasedPoolDays, (releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY) + grantedPoolDays);
       summary.set(employeeId, {
         year: targetYear,
         paidRemainingDays,
@@ -1142,8 +1185,13 @@ class LeaveService {
 
     if (status === "APPROVED" && request.leaveType.isPaid && !isOtLeaveType(request.leaveType)) {
       const eligibility = await this.getEligibilityForEmployee(request.employee, organizationId);
+      const grantBalance = await prisma.leaveBalance.findUnique({
+        where: { employeeId_leaveTypeId_year: { employeeId: request.employeeId, leaveTypeId: request.leaveTypeId, year: request.startDate.getUTCFullYear() } },
+        select: { grantedDays: true },
+      });
+      const grantedDays = Number(grantBalance?.grantedDays || 0);
       const eligibleOnStartDate = !eligibility.leaveEligibilityActive || request.startDate >= new Date(eligibility.eligibleFrom);
-      if (!eligibleOnStartDate) {
+      if (!eligibleOnStartDate && grantedDays <= 0) {
         const error = new Error("This paid leave date is outside the employee's eligibility period.");
         error.statusCode = 400;
         throw error;
@@ -1155,6 +1203,7 @@ class LeaveService {
         leaveDate: request.endDate,
         requestedDays: Number(request.totalDays),
         excludeRequestId: request.id,
+        grantedDays,
       });
     }
 

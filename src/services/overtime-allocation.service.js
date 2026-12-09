@@ -43,7 +43,8 @@ class OvertimeAllocationService {
     const employee = await this.employee(userId, organizationId);
     const totals = await this.approvedMinutes(organizationId, employee.id, month, year);
     const allocation = await prisma.overtimeAllocation.findUnique({ where: { employeeId_month_year: { employeeId: employee.id, month: Number(month), year: Number(year) } } });
-    return { month: Number(month), year: Number(year), employee, approvedMinutes: totals.approvedMinutes, period: totals.period, allocation };
+    const policy = await policyService.getPolicy(organizationId);
+    return { month: Number(month), year: Number(year), employee, approvedMinutes: totals.approvedMinutes, period: totals.period, allocation, cashPayoutEnabled: policy.otCashPayoutEnabled !== false };
   }
 
   async submit(userId, organizationId, body = {}) {

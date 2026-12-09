@@ -51,6 +51,11 @@ router.get(
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   leaveController.getEmployeeLeaveBalances,
 );
+router.post(
+  "/employees/:employeeId/grant",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  leaveController.adjustEmployeeLeaveGrant,
+);
 router.get("/eligibility", leaveController.getEligibility);
 
 // Leave Requests (Employee)

@@ -1,0 +1,142 @@
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const { mockPrisma, installModule } = require("./helpers/mockPrisma");
+
+const organizationId = "org-shoot-travel-test";
+const employeeId = "employee-shoot-travel-test";
+const employeeUserId = "employee-user-shoot-travel-test";
+const reviewerUserId = "manager-shoot-travel-test";
+const branchId = "branch-shoot-travel-test";
+const shootRequestId = "shoot-request-travel-test";
+const shootDate = new Date("2026-11-15T00:00:00.000Z");
+const monthlySalary = 48000;
+const policy = {
+  travelAllowanceEnabled: true,
+  travelAllowanceMultiplier: 1,
+  payrollCycleStartDay: 1,
+  payrollCycleEndDay: 31,
+  payrollDayBasis: "ACTUAL_DAYS",
+  workingDaysPerMonth: 26,
+  shootRecoveryEnabled: false,
+  shootOtSalaryBasis: "BASE_SALARY",
+  shootOtMultiplier: 1.5,
+  otCashPayoutEnabled: true,
+  requireOtApproval: false,
+  monthlyPermissionHours: 3,
+  pauseDeductionSalaryBasis: "BASE_SALARY",
+  maxLatesBeforeDeduction: 3,
+  lateDeductionPercent: 0.25,
+  halfDaySalaryMode: "HALF_DAY_RATE",
+  halfDayThresholdMinutes: 240,
+  breakDeductionEnabled: false,
+  lunchDeductionEnabled: false,
+  breakDeductionMethod: "HOURLY_RATE",
+  lunchDeductionMethod: "HOURLY_RATE",
+  maxPauseDeductionPerDay: 0,
+};
+const employee = {
+  id: employeeId,
+  userId: employeeUserId,
+  organizationId,
+  firstName: "Test",
+  lastName: "Employee",
+  employeeCode: "TEST-TRAVEL-1",
+  dateOfJoining: new Date("2025-01-01T00:00:00.000Z"),
+  salaryStructure: { baseSalary: monthlySalary, monthlyCtc: monthlySalary, annualCtc: monthlySalary * 12, hra: 0, transport: 0, special: 0, otherAllowance: 0, pf: 0, esi: 0, professionalTax: 0, overtimeRate: 1.5 },
+  shift: { totalWorkingMinutes: 480, workingDays: "1,2,3,4,5,6", startTime: "09:00", endTime: "17:00", breakMinutes: 0, lunchMinutes: 0, breakIncluded: false, lunchIncluded: false },
+};
+
+let settlement = null;
+const branch = { id: branchId, name: "Chennai Test Destination", travelHours: 4 };
+const db = mockPrisma({
+  employee: { findFirst: async () => employee, findMany: async () => [employee] },
+  branch: { findFirst: async () => branch },
+  shootRequest: { findFirst: async () => ({ id: shootRequestId, date: shootDate }) },
+  shootSettlement: {
+    findUnique: async () => settlement ? { id: settlement.id, status: settlement.status } : null,
+    create: async ({ data }) => { settlement = { id: "settlement-travel-test", ...data }; return settlement; },
+    findFirst: async () => settlement ? { ...settlement, employee: { ...employee, salaryStructure: employee.salaryStructure } } : null,
+    update: async ({ data }) => { settlement = { ...settlement, ...data }; return settlement; },
+    updateMany: async ({ data }) => { if (settlement) settlement = { ...settlement, ...data }; return { count: settlement ? 1 : 0 }; },
+    findMany: async () => settlement ? [settlement] : [],
+  },
+  travelAllowanceRequest: { findFirst: async () => null, findMany: async () => [] },
+  attendance: {
+    findFirst: async () => ({ id: "attendance-test", checkIn: new Date("2026-11-15T03:30:00.000Z"), checkOut: new Date("2026-11-15T12:30:00.000Z"), workingMinutes: 540, overtimeMinutes: 0 }),
+    findMany: async () => [],
+  },
+  leaveRequest: { findMany: async () => [] },
+  holiday: { findMany: async () => [] },
+  companyLeave: { findMany: async () => [] },
+  overtimeRequest: { findMany: async () => [] },
+  permissionRequest: { findMany: async () => [] },
+  overtimeAllocation: { findUnique: async () => null },
+  payslip: {
+    count: async () => 0,
+    findMany: async () => [],
+    upsert: async ({ create }) => ({ id: "payslip-travel-test", ...create }),
+  },
+  expenseClaim: { findMany: async () => [], updateMany: async () => ({ count: 0 }) },
+  $transaction: async (callback) => callback(db),
+});
+
+const noop = new Proxy({}, { get: () => async () => ({}) });
+installModule(require.resolve("../src/services/policy.service"), { getPolicy: async () => ({ ...policy }), listLateComingRules: async () => [] });
+installModule(require.resolve("../src/services/audit.service"), { logAction: async () => ({}) });
+installModule(require.resolve("../src/services/notification.service"), noop);
+installModule(require.resolve("../src/services/notification-delivery.service"), noop);
+installModule(require.resolve("../src/services/loan.service"), { recoverForPayroll: async () => ({ total: 0, recoveries: [] }) });
+installModule(require.resolve("../src/services/statutory.service"), { monthlyTdsForEmployee: async () => 0 });
+
+const shootService = require("../src/services/shoot-settlement.service");
+const payrollService = require("../src/services/payroll.service");
+const payrollContext = { policy: { ...policy }, lateComingRules: [], todayDate: new Date("2026-12-09T00:00:00.000Z") };
+payrollService._getCalculationContext = async () => payrollContext;
+
+describe("shoot travel settlement to payroll", () => {
+  it("submits an approved shoot, approves its settlement, and includes configured travel allowance in payroll only", async () => {
+    const submitted = await shootService.create(employeeUserId, organizationId, {
+      shootRequestId,
+      shootDate: "2026-11-15",
+      shootStart: "2026-11-15T03:30:00.000Z",
+      shootEnd: "2026-11-15T12:30:00.000Z",
+      travelBranchId: branchId,
+      employeeNote: "Test shoot travel payroll workflow",
+    });
+
+    assert.equal(submitted.status, "PENDING");
+    assert.equal(submitted.travelHoursSnapshot, 4);
+    assert.equal(submitted.travelAllowanceAmount, 800);
+    assert.equal(submitted.travelMinutes, 240);
+    assert.equal(submitted.travelOvertimeMinutes, 0);
+
+    const approved = await shootService.review(submitted.id, organizationId, reviewerUserId, "MANAGER", { status: "APPROVED" });
+    assert.equal(approved.status, "APPROVED");
+    assert.equal(approved.payrollStatus, "READY");
+
+    const payroll = await payrollService.calculateEmployeePayroll(organizationId, employeeId, 11, 2026, {
+      policy: { ...policy },
+      lateComingRules: [],
+      todayDate: new Date("2026-12-09T00:00:00.000Z"),
+    });
+
+    assert.equal(payroll.salaryBreakdown.travelAllowance, 800);
+    assert.equal(payroll.salaryBreakdown.grossSalary, monthlySalary + 800);
+    assert.equal(payroll.attendanceSummary.overtimeMinutes, 0);
+    assert.deepEqual(payroll.approvedTravelAllowances, [{
+      id: submitted.id,
+      date: shootDate,
+      location: branch.name,
+      hours: 4,
+      amount: 800,
+      source: "SHOOT_SETTLEMENT",
+    }]);
+
+    const run = await payrollService.generateOrganizationPayslips(organizationId, 11, 2026);
+    assert.equal(run.totalGenerated, 1);
+    assert.equal(run.payslips[0].travelAllowance, 800);
+    assert.deepEqual(run.payslips[0].travelAllowanceBreakdown, payroll.approvedTravelAllowances);
+    assert.equal(settlement.payrollStatus, "PROCESSED");
+    assert.equal(settlement.travelAllowancePayslipId, run.payslips[0].id);
+  });
+});
