@@ -63,6 +63,27 @@ module.exports = {
       return res.json({ success: true, message: "Exit document templates saved", data });
     } catch (err) { return sendControllerError(res, err); }
   },
+  async uploadExitDocumentAsset(req, res) {
+    try {
+      const data = await orgService.uploadExitDocumentAsset(req.user.organizationId, req.params.kind, req.file);
+      return res.json({ success: true, message: `${req.params.kind} image uploaded`, data });
+    } catch (err) { return sendControllerError(res, err); }
+  },
+  async getExitDocumentAsset(req, res, kind) {
+    try {
+      const file = await orgService.getExitDocumentAsset(req.user.organizationId, kind);
+      res.setHeader("Content-Type", file.contentType || "application/octet-stream");
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      return res.status(200).send(file.buffer);
+    } catch (err) { return sendControllerError(res, err, { fallbackMessage: "Failed to load exit document image" }); }
+  },
+  async removeExitDocumentAsset(req, res) {
+    try {
+      const data = await orgService.removeExitDocumentAsset(req.user.organizationId, req.params.kind);
+      return res.json({ success: true, message: `${req.params.kind} image removed`, data });
+    } catch (err) { return sendControllerError(res, err); }
+  },
   async getOfferLetterTemplate(req, res) {
     try {
       const data = await orgService.getOfferLetterTemplate(req.user.organizationId);

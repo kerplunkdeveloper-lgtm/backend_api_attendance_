@@ -3,6 +3,26 @@ const { boundedNumber, normalizeWeeklyOffDays, workingDaysFromWeeklyOff } = requ
 const { policySelect } = require("../utils/prismaSelects");
 const { normalizeCycleDay, normalizeDayBasis } = require("../utils/payrollCycle");
 
+const parsePolicyDate = (label, value) => {
+  if (value === null || value === "") return null;
+  if (value instanceof Date && Number.isFinite(value.getTime())) return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+  const input = String(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+    const error = new Error(`${label} must be a valid date in YYYY-MM-DD format.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const parsed = new Date(`${input}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== input) {
+    const error = new Error(`${label} must be a valid date in YYYY-MM-DD format.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return parsed;
+};
+
+const policyDateKey = (value) => value ? new Date(value).toISOString().slice(0, 10) : null;
+
 const DEFAULT_POLICY = {
   workingDaysPerMonth: 26,
   probationMonths: 3,
@@ -85,6 +105,8 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   halfDaySalaryMode: ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(policy?.halfDaySalaryMode)) ? String(policy.halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode,
   breakDeductionEnabled: Boolean(policy?.breakDeductionEnabled ?? DEFAULT_POLICY.breakDeductionEnabled),
   lunchDeductionEnabled: Boolean(policy?.lunchDeductionEnabled ?? DEFAULT_POLICY.lunchDeductionEnabled),
+  pauseDeductionStartDate: policyDateKey(policy?.pauseDeductionStartDate),
+  pauseDeductionEndDate: policyDateKey(policy?.pauseDeductionEndDate),
   breakGraceMinutes: Number(policy?.breakGraceMinutes ?? DEFAULT_POLICY.breakGraceMinutes),
   lunchGraceMinutes: Number(policy?.lunchGraceMinutes ?? DEFAULT_POLICY.lunchGraceMinutes),
   pauseDeductionSalaryBasis: String(policy?.pauseDeductionSalaryBasis ?? DEFAULT_POLICY.pauseDeductionSalaryBasis),
@@ -170,6 +192,8 @@ class PolicyService {
       lateDeductionPercent,
       breakDeductionEnabled,
       lunchDeductionEnabled,
+      pauseDeductionStartDate,
+      pauseDeductionEndDate,
       breakGraceMinutes,
       lunchGraceMinutes,
       pauseDeductionSalaryBasis,
@@ -221,6 +245,8 @@ class PolicyService {
     if (lateDeductionPercent !== undefined) payload.lateDeductionPercent = boundedNumber("Late deduction (fraction of daily rate)", lateDeductionPercent, { min: 0, max: 1 });
     if (breakDeductionEnabled !== undefined) payload.breakDeductionEnabled = parseBoolean(breakDeductionEnabled);
     if (lunchDeductionEnabled !== undefined) payload.lunchDeductionEnabled = parseBoolean(lunchDeductionEnabled);
+    if (pauseDeductionStartDate !== undefined) payload.pauseDeductionStartDate = parsePolicyDate("Deduction start date", pauseDeductionStartDate);
+    if (pauseDeductionEndDate !== undefined) payload.pauseDeductionEndDate = parsePolicyDate("Deduction end date", pauseDeductionEndDate);
     if (breakGraceMinutes !== undefined) payload.breakGraceMinutes = boundedNumber("Break grace minutes", breakGraceMinutes, { min: 0, max: 1440, integer: true });
     if (lunchGraceMinutes !== undefined) payload.lunchGraceMinutes = boundedNumber("Lunch grace minutes", lunchGraceMinutes, { min: 0, max: 1440, integer: true });
     if (pauseDeductionSalaryBasis !== undefined) payload.pauseDeductionSalaryBasis = ["BASE_SALARY", "GROSS_SALARY", "MONTHLY_CTC"].includes(String(pauseDeductionSalaryBasis)) ? String(pauseDeductionSalaryBasis) : DEFAULT_POLICY.pauseDeductionSalaryBasis;
@@ -252,6 +278,20 @@ class PolicyService {
     if (travelAllowanceEnabled !== undefined) payload.travelAllowanceEnabled = parseBoolean(travelAllowanceEnabled);
     if (travelAllowanceMultiplier !== undefined) payload.travelAllowanceMultiplier = boundedNumber("Travel allowance multiplier", travelAllowanceMultiplier, { min: 0, max: 10 });
     if (weeklyOffDays !== undefined) payload.weeklyOffDays = normalizeWeeklyOffDays(weeklyOffDays);
+
+    if (pauseDeductionStartDate !== undefined || pauseDeductionEndDate !== undefined) {
+      const currentDates = await prisma.attendancePolicy.findUnique({
+        where: { organizationId },
+        select: { pauseDeductionStartDate: true, pauseDeductionEndDate: true },
+      });
+      const start = Object.hasOwn(payload, "pauseDeductionStartDate") ? payload.pauseDeductionStartDate : currentDates?.pauseDeductionStartDate;
+      const end = Object.hasOwn(payload, "pauseDeductionEndDate") ? payload.pauseDeductionEndDate : currentDates?.pauseDeductionEndDate;
+      if (start && end && policyDateKey(start) > policyDateKey(end)) {
+        const error = new Error("Deduction end date must be on or after the start date.");
+        error.statusCode = 400;
+        throw error;
+      }
+    }
 
     // Pause deductions are a payroll entitlement. Existing plan records expose
     // the single source of truth for whether payroll is active in this tenant.
@@ -304,6 +344,8 @@ class PolicyService {
         delete legacyPayload.travelAllowanceMultiplier;
         delete legacyPayload.breakDeductionEnabled;
         delete legacyPayload.lunchDeductionEnabled;
+        delete legacyPayload.pauseDeductionStartDate;
+        delete legacyPayload.pauseDeductionEndDate;
         delete legacyPayload.breakGraceMinutes;
         delete legacyPayload.lunchGraceMinutes;
         delete legacyPayload.pauseDeductionSalaryBasis;

@@ -23,7 +23,18 @@ class OvertimeAllocationService {
   async approvedMinutes(organizationId, employeeId, month, year) {
     const period = await this.period(organizationId, month, year);
     const requests = await prisma.overtimeRequest.findMany({
-      where: { organizationId, employeeId, status: "APPROVED", attendance: { date: { gte: period.start, lte: period.end } } },
+      where: {
+        organizationId,
+        employeeId,
+        status: "APPROVED",
+        attendance: { date: { gte: period.start, lte: period.end } },
+        OR: [
+          // Legacy claims are based on already-recorded attendance minutes.
+          { plannedStartTime: null },
+          // Planned requests count only after the separate OT session closes.
+          { plannedStartTime: { not: null }, otCheckIn: { not: null }, otCheckOut: { not: null } },
+        ],
+      },
       select: { attendanceId: true, approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
     });
     const requestAttendanceIds = [...new Set(requests.map((row) => row.attendanceId))];

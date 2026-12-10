@@ -435,6 +435,7 @@ class LeaveService {
 
         return {
           id: balance.id,
+          leaveTypeId: type.id,
           leaveType: type,
           year: balance.year,
           allocatedDays: allocated,

@@ -74,8 +74,8 @@ class TravelAllowanceService {
       seen.add(branchId);
       if (item.travelHours === null || item.travelHours === "") return { branchId, travelHours: null };
       const travelHours = Number(item.travelHours);
-      if (!Number.isFinite(travelHours) || travelHours < 0.25 || travelHours > 24) {
-        throw fail("Travel hours must be between 0.25 and 24.");
+      if (!Number.isFinite(travelHours) || travelHours < 0 || travelHours > 24) {
+        throw fail("Travel hours must be between 0 and 24.");
       }
       return { branchId, travelHours: round2(travelHours) };
     });

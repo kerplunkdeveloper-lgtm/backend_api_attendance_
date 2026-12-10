@@ -188,13 +188,8 @@ class OvertimeService {
         where: { employeeId: employee.id, organizationId, date: dateOnly },
         include: { shift: true },
       });
-      if (!attendance?.checkIn || !attendance.checkOut) {
-        const error = new Error("Complete your regular shift punch-in and punch-out before requesting overtime");
-        error.statusCode = 400;
-        throw error;
-      }
 
-      const shift = attendance.shift || employee.shift;
+      const shift = attendance?.shift || employee.shift;
       const eligibleStartTime = resolveEligibleOvertimeStart(shift);
       if (!eligibleStartTime) {
         const error = new Error("Your assigned shift does not have a valid OT eligible start time. Contact HR or your admin.");
@@ -206,9 +201,14 @@ class OvertimeService {
         error.statusCode = 400;
         throw error;
       }
+      if (getLocalMinutesOfDay(new Date(), await getOrgTimezone(organizationId)) >= endMinutes) {
+        const error = new Error("The planned overtime window has already ended. Submit your request before it starts or finishes.");
+        error.statusCode = 400;
+        throw error;
+      }
 
       const existing = await prisma.overtimeRequest.findFirst({
-        where: { attendanceId: attendance.id, status: { in: ["PENDING", "APPROVED"] }, otCheckOut: null },
+        where: { organizationId, employeeId: employee.id, plannedDate: dateOnly, status: { in: ["PENDING", "APPROVED"] }, otCheckOut: null },
       });
       if (existing) {
         const error = new Error("An overtime request already exists for this day");
@@ -221,7 +221,8 @@ class OvertimeService {
         data: {
           organizationId,
           employeeId: employee.id,
-          attendanceId: attendance.id,
+          attendanceId: attendance?.id || null,
+          plannedDate: dateOnly,
           requestedMinutes: plannedMinutes,
           plannedStartTime: eligibleStartTime,
           plannedEndTime: endTime,

@@ -1,8 +1,12 @@
 const DEFAULT_EXIT_DOCUMENT_TEMPLATES = {
   branding: {
     primaryColor: "#4f46e5",
+    backgroundColor: "#ffffff",
     footer: "This is a digitally generated document. Please retain a copy for your records.",
     signatoryName: "",
+    signatureImageUrl: "",
+    stampImageUrl: "",
+    backgroundImageUrl: "",
   },
   FF_STATEMENT: {
     title: "Full & Final Settlement Statement",
@@ -45,12 +49,23 @@ const text = (value, fallback, max) => {
   return (result || fallback).slice(0, max);
 };
 
+const safeImageRef = (value) => {
+  const result = String(value ?? "").trim();
+  return /^(?:s3:\/\/[^\s<>"']+|https:\/\/[^\s<>"']+|\/api\/organization\/exit-document-assets\/(?:signature|stamp|background)-file)$/i.test(result)
+    ? result.slice(0, 1000)
+    : "";
+};
+
 const normalizeExitDocumentTemplates = (value = {}) => {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const result = { branding: { ...DEFAULT_EXIT_DOCUMENT_TEMPLATES.branding } };
   result.branding.primaryColor = /^#[0-9a-f]{6}$/i.test(String(source.branding?.primaryColor || "")) ? source.branding.primaryColor : result.branding.primaryColor;
+  result.branding.backgroundColor = /^#[0-9a-f]{6}$/i.test(String(source.branding?.backgroundColor || "")) ? source.branding.backgroundColor : result.branding.backgroundColor;
   result.branding.footer = text(source.branding?.footer, result.branding.footer, 500);
   result.branding.signatoryName = text(source.branding?.signatoryName, "", 120);
+  result.branding.signatureImageUrl = safeImageRef(source.branding?.signatureImageUrl);
+  result.branding.stampImageUrl = safeImageRef(source.branding?.stampImageUrl);
+  result.branding.backgroundImageUrl = safeImageRef(source.branding?.backgroundImageUrl);
   for (const key of ["FF_STATEMENT", "CLEARANCE_CERTIFICATE", "RELIEVING_LETTER", "EXPERIENCE_LETTER"]) {
     result[key] = {};
     for (const [field, fallback] of Object.entries(DEFAULT_EXIT_DOCUMENT_TEMPLATES[key])) {
@@ -60,4 +75,15 @@ const normalizeExitDocumentTemplates = (value = {}) => {
   return result;
 };
 
-module.exports = { DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates };
+const presentExitDocumentTemplates = (value) => {
+  const templates = normalizeExitDocumentTemplates(value);
+  for (const field of ["signatureImageUrl", "stampImageUrl", "backgroundImageUrl"]) {
+    if (templates.branding[field].startsWith("s3://")) {
+      const kind = field === "signatureImageUrl" ? "signature" : field === "stampImageUrl" ? "stamp" : "background";
+      templates.branding[field] = `/api/organization/exit-document-assets/${kind}-file`;
+    }
+  }
+  return templates;
+};
+
+module.exports = { DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates, presentExitDocumentTemplates };

@@ -118,8 +118,12 @@ class CorrectionService {
         error.statusCode = 404;
         throw error;
       }
-      if (!attendance.checkIn || !attendance.checkOut) {
-        const error = new Error("Complete Shoot Out before requesting a shoot-time change");
+      // A missed Punch Out on a past day is exactly what regularization is for.
+      // Only block an in-progress session today, which the employee can still
+      // finish by punching out normally.
+      const todayForSession = await getOrgDateOnly(organizationId, new Date());
+      if (attendance.checkIn && !attendance.checkOut && targetDate.getTime() === todayForSession.getTime()) {
+        const error = new Error("You are still punched in. Punch out first, or request a correction tomorrow if you forgot.");
         error.statusCode = 400;
         throw error;
       }

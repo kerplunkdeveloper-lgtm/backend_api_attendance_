@@ -15,17 +15,17 @@ router.get("/my-exit", offboardingController.getMyExit);
 // 2. Initiate exit (employee self-resignation OR Admin termination)
 router.post("/initiate", offboardingController.initiateExit);
 
-// 3. List exits (Admins & Managers)
+// 3. List exits (Admins, HR & Managers)
 router.get(
   "/",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   offboardingController.getExitList,
 );
 
 // Notice-period headcount and pending resignations (Admins & HR). Must stay above "/:id".
 router.get(
   "/notice-summary",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   offboardingController.getNoticeSummary,
 );
 
@@ -36,17 +36,17 @@ router.get("/:id", offboardingController.getExitDetails);
 // Employee withdraws their own resignation while it is under review (ownership checked in the service)
 router.post("/:id/withdraw", offboardingController.withdrawExit);
 
-// 5. Resignation review: HR forwards, an admin approves or rejects (roles checked in the service)
+// 5. Resignation review: HR and admins can approve or reject; Managers forward to HR/admin.
 router.post(
   "/:id/review",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   offboardingController.reviewResignation,
 );
 
 // 6. Update Department Clearance Item
 router.put(
   "/:id/clearances/:clearanceId",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   offboardingController.updateClearanceItem,
 );
 
@@ -57,14 +57,21 @@ router.post("/:id/interview", offboardingController.saveExitInterview);
 // 8. Calculate / Update Full & Final (F&F) Settlement
 router.post(
   "/:id/calculate-settlement",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   offboardingController.calculateFinalSettlement,
 );
 
 // 9. Disburse Settlement and Terminate Employee
 router.post(
+  "/:id/complete-exit",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  offboardingController.disburseSettlementAndTerminate,
+);
+
+// Backward-compatible alias for older clients; completion outcome follows exitType.
+router.post(
   "/:id/disburse-and-terminate",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
   offboardingController.disburseSettlementAndTerminate,
 );
 

@@ -1,4 +1,5 @@
 const PDFDocument = require("pdfkit");
+const { drawStatementPage, STATEMENT_TEMPLATE_KEY } = require("./payslip-statement-pdf");
 
 const formatInr = (value) => {
   const n = Number(value || 0);
@@ -104,6 +105,10 @@ async function generatePayslipPdf(details) {
       signatureBuf = await fetchLogo(details.template.signatureImageUrl);
     }
 
+    const useStatementLayout = details.template?.templateKey === STATEMENT_TEMPLATE_KEY;
+
+    // Pages 1 of the default layouts. Wrapped so a template can swap in its own first page.
+    const drawStandardPage = () => {
     // ── 1. Top Header Banner ──────────────────────────────────────────
     doc.rect(0, 0, PAGE_W, 90).fill(C.primary);
 
@@ -447,6 +452,19 @@ async function generatePayslipPdf(details) {
     text(sigName, sigX, curY + 40, { width: 140, align: "center", ellipsis: true });
     doc.font("Helvetica").fontSize(7).fillColor(C.muted);
     text(sigTitle, sigX, curY + 51, { width: 140, align: "center", ellipsis: true });
+    };
+
+    if (useStatementLayout) {
+      drawStatementPage(doc, {
+        details,
+        logoBuf,
+        signatureBuf,
+        geometry: { PAGE_W, L, R, W },
+        helpers: { text, formatInr, formatDate },
+      });
+    } else {
+      drawStandardPage();
+    }
 
     // ── 9. Attendance & Punch Log (separate page) ────────────────────
     // One row per payroll day so the employee can reconcile every deduction

@@ -90,24 +90,70 @@ const generateFromUploadedTemplate = async ({ offer, companyName, template }) =>
   const fields = template.pdfFields || {};
   const configuredNames = Object.keys(fields);
   const formNames = configuredNames.length ? configuredNames : form.getFields().map((field) => field.getName());
+  const filledCriticalFields = new Set();
   for (const name of formNames) {
     const field = fields[name] || { page: 1, x: 0, y: 0, fontSize: 10, color: "#111827" };
     const value = fieldValue(name, offer, companyName);
     if (value === `{{${name}}}`) continue;
+    const normalizedName = String(name).replace(/[^a-z0-9]/gi, "").toLowerCase();
+    let didFill = false;
     try {
       const formField = form.getTextField(name);
       formField.setText(value);
+      didFill = true;
     } catch {
+      if (!fields[name]) continue;
       const page = document.getPages()[Math.max(0, Number(field.page || 1) - 1)];
       if (!page) continue;
       const size = Number(field.fontSize || 10);
       page.drawText(value, { x: Number(field.x || 0), y: page.getHeight() - Number(field.y || 0) - size, size, font, color: pdfColor(field.color), maxWidth: Number(field.maxWidth || undefined) || undefined });
+      didFill = true;
     }
+    if (!didFill) continue;
+    if (/^(candidate|employee)?name$/.test(normalizedName)) filledCriticalFields.add("candidateName");
+    if (["designation", "jobtitle", "position", "role"].includes(normalizedName)) filledCriticalFields.add("designation");
+    if (["joiningdate", "dateofjoining", "startdate"].includes(normalizedName)) filledCriticalFields.add("joiningDate");
+    if (["annualctc", "annualsalary", "ctc"].includes(normalizedName)) filledCriticalFields.add("annualCtc");
+    if (["monthlyctc", "monthlysalary", "salary"].includes(normalizedName)) filledCriticalFields.add("monthlyCtc");
   }
+  const criticalFields = ["candidateName", "designation", "joiningDate", "annualCtc", "monthlyCtc"];
+  if (criticalFields.some((key) => !filledCriticalFields.has(key))) appendOfferDetailsPage(document, offer, companyName);
   // pdf-lib does not reliably create visible appearances for newly assigned
   // form values until the appearances are regenerated explicitly.
   form.updateFieldAppearances(font);
   return Buffer.from(await document.save());
+};
+
+const appendOfferDetailsPage = (document, offer, companyName) => {
+  const page = document.addPage([595.28, 841.89]);
+  const regular = StandardFonts.Helvetica;
+  const bold = StandardFonts.HelveticaBold;
+  const color = (hex) => {
+    const value = String(hex || "#163b8f").replace("#", "");
+    return rgb(parseInt(value.slice(0, 2), 16) / 255, parseInt(value.slice(2, 4), 16) / 255, parseInt(value.slice(4, 6), 16) / 255);
+  };
+  const accent = color(offer.template?.primaryColor);
+  page.drawText(companyName || offer.organizationName || "Company", { x: 52, y: 780, size: 12, font: bold, color: accent });
+  page.drawText("OFFER DETAILS", { x: 52, y: 727, size: 21, font: bold, color: accent });
+  page.drawText(`Reference: ${offer.referenceNo || "WP-OFFER"}`, { x: 52, y: 704, size: 10, font: regular, color: rgb(0.39, 0.45, 0.55) });
+  page.drawLine({ start: { x: 52, y: 690 }, end: { x: 543, y: 690 }, thickness: 1, color: rgb(0.86, 0.89, 0.93) });
+  const rows = [
+    ["Candidate name", offer.candidateName || "Candidate"],
+    ["Employee code", offer.employeeCode || "To be confirmed"],
+    ["Designation", offer.designation || "To be confirmed"],
+    ["Department", offer.department || "General"],
+    ["Work location", offer.branch || "Corporate Headquarters"],
+    ["Joining date", dateText(offer.expectedJoinDate)],
+    ["Monthly CTC", money(offer.compensation?.grossMonthly || offer.salary)],
+    ["Annual CTC", money(offer.compensation?.ctcAnnual || Number(offer.salary || 0) * 12)],
+  ];
+  rows.forEach(([label, value], index) => {
+    const y = 653 - index * 47;
+    if (index % 2 === 0) page.drawRectangle({ x: 52, y: y - 12, width: 491, height: 38, color: rgb(0.96, 0.97, 0.99) });
+    page.drawText(label, { x: 66, y, size: 10, font: bold, color: rgb(0.28, 0.34, 0.42) });
+    page.drawText(String(value || "-"), { x: 250, y, size: 10, font: regular, color: rgb(0.07, 0.09, 0.13), maxWidth: 275 });
+  });
+  page.drawText("This page is included to ensure all offer terms remain visible when the uploaded template has unmapped fields.", { x: 52, y: 220, size: 8, font: regular, color: rgb(0.48, 0.53, 0.60), maxWidth: 490 });
 };
 
 const interpolateTemplate = (text, offer, companyName) => String(text || "")

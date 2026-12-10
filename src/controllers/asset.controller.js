@@ -1,6 +1,34 @@
 const assetService = require("../services/asset.service");
+const assetSelfService = require("../services/assetSelfService");
 
 class AssetController {
+  async selfSubmit(req, res, next) {
+    try { const asset = await assetSelfService.submit(req.user.organizationId, req.user.employee, req.body); return res.status(201).json({ success: true, message: "Asset submitted for approval", data: asset }); } catch (error) { next(error); }
+  }
+  async categories(req, res, next) {
+    try { const data = await assetSelfService.categories(req.user.organizationId, ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"].includes(req.user.role)); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async createCategory(req, res, next) {
+    try { const data = await assetSelfService.saveCategory(req.user.organizationId, req.body, req.user); return res.status(201).json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async updateCategory(req, res, next) {
+    try { const data = await assetSelfService.saveCategory(req.user.organizationId, req.body, req.user, req.params.id); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async mySubmissions(req, res, next) {
+    try { if (!req.user.employee) return res.status(404).json({ success: false, message: "Employee profile not found" }); const data = await assetSelfService.myAssets(req.user.organizationId, req.user.employee.id); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async resubmit(req, res, next) {
+    try { const data = await assetSelfService.resubmit(req.user.organizationId, req.params.id, req.user.employee, req.body); return res.json({ success: true, message: "Asset resubmitted for approval", data }); } catch (error) { next(error); }
+  }
+  async approvals(req, res, next) {
+    try { const data = await assetSelfService.approvals(req.user.organizationId, req.user); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async decideApproval(req, res, next) {
+    try { const data = await assetSelfService.decide(req.user.organizationId, req.params.approvalId, req.user, req.body.action, req.body.comment); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
+  async settings(req, res, next) {
+    try { const data = req.method === "PUT" ? await assetSelfService.settings(req.user.organizationId, req.body) : await assetSelfService.getSettings(req.user.organizationId); return res.json({ success: true, data }); } catch (error) { next(error); }
+  }
   /**
    * GET /api/assets
    * List all assets with search, category/status filters, and metrics

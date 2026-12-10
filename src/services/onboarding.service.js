@@ -1194,12 +1194,67 @@ class OnboardingService {
 
     const { hrReviewNotes } = sendData;
     const deliveryChannel = "EMAIL";
+    let offerLetterData = candidate.offerLetterData;
+    if (!isResend) {
+      const salaryMonthly = candidate.proposedSalary ? Number(candidate.proposedSalary) / 12 : 50000;
+      const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
+      offerLetterData = {
+        ...(candidate.offerLetterData || {}),
+        organizationId,
+        referenceNo: candidate.offerLetterRef || candidate.offerLetterData?.referenceNo || `WP-OFF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+        issuedDate: new Date().toISOString().split("T")[0],
+        candidateName: `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
+        employeeCode: candidate.employeeCode || candidate.offerLetterData?.employeeCode || "",
+        email: candidate.email,
+        phone: candidate.phone,
+        currentAddress: candidate.currentAddress || "Not specified",
+        designation: candidate.designation || "To be confirmed",
+        department: candidate.department?.name || "General",
+        branch: candidate.branch?.name || "Corporate Headquarters",
+        expectedJoinDate: candidate.expectedJoinDate?.toISOString().split("T")[0] || candidate.offerLetterData?.expectedJoinDate,
+        organizationName: candidate.organization?.name,
+        companyAddress: candidate.organization?.address || "Company address not configured",
+        companyLogoUrl: candidate.organization?.logoUrl || null,
+        salary: salaryMonthly,
+        compensation: {
+          ctcAnnual: salaryMonthly * 12,
+          grossMonthly: salaryMonthly,
+          basicMonthly: Math.round(salaryMonthly * 0.5),
+          hraMonthly: Math.round(salaryMonthly * 0.3),
+          specialAllowanceMonthly: Math.round(salaryMonthly * 0.2),
+        },
+        terms: candidate.offerLetterData?.terms || { probationMonths: 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
+        template: offerTemplate,
+        templateVersion: offerTemplate.version,
+      };
+    }
+
+    const offerUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
+    const candidateName = `${candidate.firstName} ${candidate.lastName || ""}`.trim();
+    const offerMessage = {
+      designation: offerLetterData.designation,
+      department: offerLetterData.department,
+      expectedJoinDate: offerLetterData.expectedJoinDate,
+      salary: offerLetterData.compensation?.grossMonthly || offerLetterData.salary,
+      offerUrl,
+      offerLetterData,
+      companyName: candidate.organization?.name,
+      companyLogoUrl: candidate.organization?.logoUrl,
+    };
+    const emailDelivery = await emailService.sendOfferLetterEmail(candidate.email, candidateName, offerMessage)
+      .catch((error) => ({ success: false, error: error.message || String(error) }));
+    if (!emailDelivery?.success) {
+      throw Object.assign(new Error(emailDelivery?.error || emailDelivery?.message || "Offer email could not be delivered. Check email configuration and try again."), { statusCode: 502 });
+    }
 
     const updated = await prisma.onboardingCandidate.update({
       where: { id: candidate.id },
       data: {
         status: "OFFER_SENT",
         offerSentAt: new Date(),
+        offerLetterRef: offerLetterData.referenceNo,
+        offerLetterData,
+        offerLetterGeneratedAt: candidate.offerLetterGeneratedAt || new Date(),
         hrNotes: hrReviewNotes ? String(hrReviewNotes).trim() : candidate.hrNotes,
       },
       include: {
@@ -1208,25 +1263,7 @@ class OnboardingService {
         documents: true,
       },
     });
-
-    const offerUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
-    const candidateName = `${candidate.firstName} ${candidate.lastName || ""}`.trim();
-    const offerMessage = {
-      designation: candidate.designation,
-      department: candidate.department?.name,
-      expectedJoinDate: candidate.expectedJoinDate,
-      salary: candidate.proposedSalary,
-      offerUrl,
-      offerLetterData: candidate.offerLetterData,
-      companyName: candidate.organization?.name,
-      companyLogoUrl: candidate.organization?.logoUrl,
-    };
-    const [emailDelivery, whatsappDelivery] = await Promise.all([
-      emailService.sendOfferLetterEmail(candidate.email, candidateName, offerMessage).catch((error) => ({ success: false, error: error.message })),
-      Promise.resolve({ success: false, skipped: true, error: "WhatsApp delivery disabled; offer is sent by email only" }),
-    ]);
-
-    return { ...updated, deliveryChannel, emailDelivery, whatsappDelivery, resent: isResend };
+    return { ...updated, deliveryChannel, emailDelivery, resent: isResend };
   }
 
   /**

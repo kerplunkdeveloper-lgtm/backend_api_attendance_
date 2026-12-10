@@ -1,11 +1,13 @@
 const prisma = require("../config/database");
-const { normalizeExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
+const { presentExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
 const { proRataFinalSalary, encashableLeaveDays } = require("../utils/finalSettlementMath");
 const notificationService = require("./notification.service");
 const auditService = require("./audit.service");
 const { getPolicy, getOrgDateOnly } = require("./attendance.service");
+const { employeeAvatarUrl, presentEmployeeImage } = require("../utils/privateMediaUrls");
+const { getExitOutcome } = require("../utils/exitOutcome");
 
-const EXIT_ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
+const EXIT_ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"];
 /** Resignations that still need a decision. */
 const PENDING_REVIEW_STATUSES = ["RESIGNED", "UNDER_HR_REVIEW"];
 /** Approved exits where the employee is still serving notice. */
@@ -100,7 +102,7 @@ class OffboardingService {
       where: {
         employeeId,
         organizationId,
-        status: { notIn: ["TERMINATED", "REJECTED", "WITHDRAWN"] },
+        status: { notIn: ["TERMINATED", "SETTLED", "REJECTED", "WITHDRAWN"] },
       },
     });
 
@@ -128,8 +130,8 @@ class OffboardingService {
     if (terminateImmediately && exitType !== "TERMINATION") {
       throw httpError("Immediate termination is only available for an involuntary termination", 400);
     }
-    if (terminateImmediately && !["SUPER_ADMIN", "COMPANY_ADMIN"].includes(initiatedByUser?.role)) {
-      throw httpError("Only a company administrator can terminate an employee without notice", 403);
+    if (terminateImmediately && !["SUPER_ADMIN", "COMPANY_ADMIN", "HR"].includes(initiatedByUser?.role)) {
+      throw httpError("Only HR or a company administrator can terminate an employee without notice", 403);
     }
     if (terminateImmediately && isSelf) {
       throw httpError("You cannot terminate your own employee account", 403);
@@ -251,8 +253,8 @@ class OffboardingService {
   }
 
   /**
-   * 2. Resignation review. HR (MANAGER) forwards a resignation to an admin with notes; an
-   * admin approves it (the notice period starts) or rejects it. Admins may also decide directly.
+   * 2. Resignation review. Managers may forward a resignation; HR and company admins
+   * may approve it (the notice period starts) or reject it, or decide directly.
    */
   async reviewResignation(organizationId, exitId, payload, reviewerUser) {
     const exit = await prisma.employeeExit.findFirst({
@@ -267,7 +269,7 @@ class OffboardingService {
     }
 
     const {
-      action, // FORWARD (HR), APPROVE or REJECT (admin)
+      action, // FORWARD (manager), APPROVE or REJECT (HR/admin)
       approvedLastWorkingDate,
       noticePeriodDays,
       isNoticeWaived = false,
@@ -325,11 +327,12 @@ class OffboardingService {
     }
 
     if (!EXIT_ADMIN_ROLES.includes(reviewerUser.role)) {
-      throw httpError("Only an admin can approve or reject a resignation. Forward it with your notes instead.", 403);
+      throw httpError("Only HR or an admin can approve or reject a resignation. Forward it with your notes instead.", 403);
     }
 
-    // Keep HR's notes and add the admin's below them.
-    const combinedNotes = [exit.hrNotes, notes && `Admin: ${notes}`].filter(Boolean).join("\n") || null;
+    // Keep earlier review notes and append the current HR/admin decision notes.
+    const reviewerLabel = reviewerUser.role === "HR" ? "HR" : "Admin";
+    const combinedNotes = [exit.hrNotes, notes && `${reviewerLabel}: ${notes}`].filter(Boolean).join("\n") || null;
 
     if (action === "REJECT") {
       await prisma.employeeExit.update({
@@ -519,7 +522,7 @@ class OffboardingService {
       include: {
         employee: {
           include: {
-            user: { select: { email: true, role: true } },
+            user: { select: { email: true, role: true, avatarUrl: true, avatarStorageKey: true } },
             department: { select: { name: true } },
             branch: { select: { name: true } },
           },
@@ -538,6 +541,9 @@ class OffboardingService {
 
       return {
         ...exit,
+        // Private avatar storage keys stay on the server; the presenter returns
+        // an authenticated file endpoint URL for the client to load.
+        employee: presentEmployeeImage(exit.employee),
         metrics: {
           totalClearances,
           clearedCount,
@@ -997,6 +1003,7 @@ class OffboardingService {
 
     // One transaction: a failure part-way must never leave a disbursed settlement on a still-active employee.
     const now = new Date();
+    const outcome = getExitOutcome(exit.exitType);
     const [updatedSettlement, updatedExit] = await prisma.$transaction(async (tx) => {
       const settlement = await tx.finalSettlement.update({
         where: { exitId },
@@ -1009,8 +1016,8 @@ class OffboardingService {
           remarks: remarks ? remarks.trim() : null,
         },
       });
-      const closedExit = await tx.employeeExit.update({ where: { id: exitId }, data: { status: "TERMINATED" } });
-      await tx.employee.update({ where: { id: exit.employeeId }, data: { status: "TERMINATED" } });
+      const closedExit = await tx.employeeExit.update({ where: { id: exitId }, data: { status: outcome.exitStatus } });
+      await tx.employee.update({ where: { id: exit.employeeId }, data: { status: outcome.employeeStatus } });
 
       // Loans recovered through this settlement are settled; leaving them open would keep a ghost balance.
       const outstanding = await loanService.outstandingForEmployee(organizationId, exit.employeeId, tx);
@@ -1040,8 +1047,8 @@ class OffboardingService {
         await notificationService.createNotification({
           organizationId,
           userId: exit.employee.userId,
-          title: "Full & Final Settlement Disbursed",
-          message: `Your Full & Final settlement of ₹${Number(updatedSettlement.netPayable).toLocaleString("en-IN")} has been processed. Relieving and experience letters are now available.`,
+          title: `Exit completed — ${outcome.label.toLowerCase()}`,
+          message: `Your Full & Final settlement of ₹${Number(updatedSettlement.netPayable).toLocaleString("en-IN")} has been processed. Your exit is recorded as ${outcome.label.toLowerCase()}; exit documents are now available.`,
           type: "SYSTEM",
         });
       } catch (err) {
@@ -1051,7 +1058,11 @@ class OffboardingService {
 
     return {
       success: true,
-      message: "Employee successfully settled and transitioned to TERMINATED status",
+      message: outcome.exitStatus === "TERMINATED"
+        ? "Settlement disbursed and employee marked as terminated"
+        : outcome.exitStatus === "SETTLED" && outcome.label === "RELIEVED"
+          ? "Settlement disbursed and employee marked as relieved"
+          : "Settlement disbursed and employee separation completed",
       settlement: updatedSettlement,
       exit: updatedExit,
     };
@@ -1116,11 +1127,12 @@ class OffboardingService {
         address: organization.address || "Corporate Towers, High-Tech City, Bengaluru, KA 560100",
         logoUrl: organization.logoUrl || null,
       },
-      template: normalizeExitDocumentTemplates(organization.hrAccess?.EXIT_DOCUMENT_TEMPLATES),
+      template: presentExitDocumentTemplates(organization.hrAccess?.EXIT_DOCUMENT_TEMPLATES),
       employee: {
         id: employee.id,
         code: employee.employeeCode,
         name: `${employee.firstName} ${employee.lastName || ""}`.trim(),
+        avatarUrl: employeeAvatarUrl(employee),
         email: employee.user?.email || null,
         phone: employee.phone || null,
         designation: employee.designation || "Employee",

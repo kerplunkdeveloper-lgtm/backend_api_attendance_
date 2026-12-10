@@ -46,6 +46,9 @@ const assetRules = {
 
   /** An asset can only be handed out from the shelf, never over the top of whoever holds it. */
   assertAssignable(asset) {
+    if (asset.approvalStatus && asset.approvalStatus !== "APPROVED") {
+      fail(`${asset.assetCode || "This asset"} must be approved before it can be assigned.`, 409);
+    }
     if (asset.status === "ASSIGNED" || asset.assignedToId) {
       fail(`${asset.assetCode || "This asset"} is already assigned. Use Transfer to move it to someone else, or return it first.`, 409);
     }

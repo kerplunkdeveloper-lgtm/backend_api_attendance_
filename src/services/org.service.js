@@ -3,13 +3,13 @@ const {
   organizationLogoUrl,
   presentOrganizationImage,
 } = require("../utils/privateMediaUrls");
-const { uploadBuffer } = require("../config/cloudinary");
+const { uploadBuffer, deleteImage } = require("../config/cloudinary");
 const { uploadBuffer: uploadS3Buffer, getFileContent, deleteObject: deleteS3Object } = require("../config/s3");
 const { assertRealImage } = require("../middleware/upload.middleware");
-const { assertStorageAvailable, addStorageObject } = require("./storage-quota.service");
+const { assertStorageAvailable, addStorageObject, removeStorageObject } = require("./storage-quota.service");
 const ssoService = require("./sso.service");
 const { isValidTimeZone } = require("../utils/datetime");
-const { DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
+const { DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates, presentExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
 const { DEFAULT_OFFER_LETTER_TEMPLATE, normalizeOfferLetterTemplate } = require("../utils/offerLetterTemplate");
 const { assertSniffedType } = require("../middleware/upload.middleware");
 const HR_ACCESS_AREAS = ["DASHBOARD", "ATTENDANCE", "EMPLOYEES", "ROLES", "APPROVALS", "ONBOARDING", "PAYROLL", "REPORTS", "AUDIT", "ANNOUNCEMENTS", "BRANCHES", "POLICIES", "SHOOTS"];
@@ -222,15 +222,119 @@ async function getLogoFile(organizationId) {
 
 async function getExitDocumentTemplates(organizationId) {
   const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
-  return normalizeExitDocumentTemplates(org?.hrAccess?.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
+  return presentExitDocumentTemplates(org?.hrAccess?.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
 }
 
 async function updateExitDocumentTemplates(organizationId, payload) {
   const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
   const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
-  const templates = normalizeExitDocumentTemplates(payload || {});
+  const current = normalizeExitDocumentTemplates(hrAccess.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
+  const incoming = payload && typeof payload === "object" ? payload : {};
+  const resetToDefaults = Object.keys(incoming).length === 0;
+  const base = resetToDefaults ? DEFAULT_EXIT_DOCUMENT_TEMPLATES : current;
+  const branding = { ...base.branding, ...(incoming.branding || {}) };
+  for (const field of ["signatureImageUrl", "stampImageUrl", "backgroundImageUrl"]) {
+    const value = incoming.branding?.[field];
+    if (value === undefined || (typeof value === "string" && value.startsWith("/api/organization/exit-document-assets/"))) branding[field] = current.branding[field];
+  }
+  const templates = normalizeExitDocumentTemplates({ ...base, ...incoming, branding });
   await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, EXIT_DOCUMENT_TEMPLATES: templates } } });
-  return templates;
+  return presentExitDocumentTemplates(templates);
+}
+
+const exitAssetField = (kind) => {
+  if (kind === "signature") return "signatureImageUrl";
+  if (kind === "stamp") return "stampImageUrl";
+  if (kind === "background") return "backgroundImageUrl";
+  throw Object.assign(new Error("Asset type must be signature, stamp, or background."), { statusCode: 400 });
+};
+
+const cloudinaryPublicId = (reference) => {
+  if (!String(reference || "").startsWith("https://res.cloudinary.com/")) return null;
+  const match = String(reference).match(/\/upload\/(?:v\d+\/)?(.+?)(?:\.[a-z0-9]+)?(?:\?.*)?$/i);
+  return match?.[1] || null;
+};
+
+async function cleanupExitDocumentAsset(organizationId, reference) {
+  if (reference?.startsWith("s3://")) {
+    const key = reference.replace(/^s3:\/\/[^/]+\//, "");
+    await deleteS3Object(key, organizationId).catch(() => {});
+    await removeStorageObject({ organizationId, provider: "s3", storageKey: key }).catch(() => {});
+    return;
+  }
+  const publicId = cloudinaryPublicId(reference);
+  if (publicId) {
+    await deleteImage(publicId, { resource_type: "image" }).catch(() => {});
+    await removeStorageObject({ organizationId, provider: "cloudinary", storageKey: publicId }).catch(() => {});
+  }
+}
+
+async function uploadExitDocumentAsset(organizationId, kind, file) {
+  const field = exitAssetField(kind);
+  if (!file?.buffer) throw Object.assign(new Error("Choose an image to upload."), { statusCode: 400 });
+  if (kind === "background" && !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
+    throw Object.assign(new Error("Background templates must be PNG, JPG, or WEBP images."), { statusCode: 415 });
+  }
+  assertRealImage(file);
+  await assertStorageAvailable(organizationId, file.buffer.length);
+  const useS3 = String(process.env.STORAGE_PROVIDER || "").toLowerCase() === "s3";
+  let uploaded;
+  let reference;
+  let provider;
+  let storageKey;
+  if (useS3) {
+    uploaded = await uploadS3Buffer(file.buffer, { organizationId, folder: "branding", contentType: file.mimetype });
+    provider = "s3";
+    storageKey = uploaded.key;
+    reference = `s3://${uploaded.bucket}/${uploaded.key}`;
+  } else {
+    try {
+      uploaded = await uploadBuffer(file.buffer, { folder: `workpulse/${organizationId}/exit-documents`, resource_type: "image" });
+    } catch (cause) {
+      throw Object.assign(new Error(cause?.statusCode === 503 ? "Image storage is not configured on the server." : "Image upload failed. Please try again."), { statusCode: cause?.statusCode === 503 ? 503 : 502 });
+    }
+    provider = "cloudinary";
+    storageKey = uploaded.public_id;
+    reference = uploaded.secure_url || uploaded.url;
+  }
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+  const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
+  const templates = normalizeExitDocumentTemplates(hrAccess.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
+  const previous = templates.branding[field];
+  templates.branding[field] = reference;
+  try {
+    await addStorageObject({ organizationId, provider, storageKey, bytes: uploaded.bytes || file.buffer.length, mimeType: file.mimetype, purpose: `exit-document-${kind}` });
+    await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, EXIT_DOCUMENT_TEMPLATES: templates } } });
+  } catch (error) {
+    await removeStorageObject({ organizationId, provider, storageKey }).catch(() => {});
+    if (provider === "s3") await deleteS3Object(storageKey, organizationId).catch(() => {});
+    else if (provider === "cloudinary") await deleteImage(storageKey, { resource_type: "image" }).catch(() => {});
+    throw error;
+  }
+  if (previous && previous !== reference) await cleanupExitDocumentAsset(organizationId, previous);
+  return { url: presentExitDocumentTemplates(templates).branding[field] };
+}
+
+async function getExitDocumentAsset(organizationId, kind) {
+  const field = exitAssetField(kind);
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+  const templates = normalizeExitDocumentTemplates(org?.hrAccess?.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
+  const reference = templates.branding[field];
+  const match = reference.match(/^s3:\/\/[^/]+\/(.+)$/);
+  if (!match) throw Object.assign(new Error("Exit document image not found."), { statusCode: 404 });
+  return getFileContent(match[1], organizationId);
+}
+
+async function removeExitDocumentAsset(organizationId, kind) {
+  const field = exitAssetField(kind);
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+  const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
+  const templates = normalizeExitDocumentTemplates(hrAccess.EXIT_DOCUMENT_TEMPLATES || DEFAULT_EXIT_DOCUMENT_TEMPLATES);
+  const previous = templates.branding[field];
+  templates.branding[field] = "";
+  await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, EXIT_DOCUMENT_TEMPLATES: templates } } });
+  if (previous) await cleanupExitDocumentAsset(organizationId, previous);
+  return presentExitDocumentTemplates(templates);
 }
 
 async function getOfferLetterTemplate(organizationId) {
@@ -268,4 +372,4 @@ async function uploadOfferLetterTemplate(organizationId, file) {
   return template;
 }
 
-module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, getOfferLetterTemplate, updateOfferLetterTemplate, uploadOfferLetterTemplate };
+module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, uploadExitDocumentAsset, getExitDocumentAsset, removeExitDocumentAsset, getOfferLetterTemplate, updateOfferLetterTemplate, uploadOfferLetterTemplate };
