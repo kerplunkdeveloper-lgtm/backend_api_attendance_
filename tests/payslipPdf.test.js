@@ -93,4 +93,22 @@ describe("payslip pdf generation", () => {
     assert.ok(pdfBuffer.length > 1000, "PDF buffer must contain substantial content");
     assert.equal(pdfBuffer.subarray(0, 5).toString(), "%PDF-", "Buffer must begin with %PDF- header");
   });
+
+  it("renders the Statement with YTD template with a year-to-date column", async () => {
+    const details = {
+      period: { month: 3, monthName: "March", year: 2027, periodLabel: "March 2027" },
+      organization: { name: "Zylker", address: "Kerala, India" },
+      employee: { name: "Gaurav", employeeCode: "43521", designation: "Associate Editor", dateOfJoining: "2020-06-30", panNumber: "ABCDE1234F", uanNumber: "111111111111", esiNumber: "1234567890" },
+      attendance: { presentDays: 31, paidLeaveDays: 0, unpaidLeaveDays: 0 },
+      earnings: [{ label: "Basic", amount: 43750, ytd: 131250 }, { label: "House Rent Allowance", amount: 21875, ytd: 65625 }],
+      deductions: [{ label: "Provident Fund (PF)", amount: 5250, ytd: 15750 }],
+      ytd: { financialYear: "2026-27", months: 3, totals: { grossSalary: 196875, totalDeductions: 15750, netSalary: 181125 } },
+      totals: { grossSalary: 65625, totalDeductions: 5250, netSalary: 60375, netSalaryInWords: "Sixty Thousand Three Hundred Seventy-Five Rupees Only" },
+      governance: { status: "PAID", generatedAt: new Date("2027-03-29T00:00:00Z") },
+      template: { templateKey: "STATEMENT_YTD", showPanUan: true, showNetSalaryInWords: true },
+    };
+    const pdf = await generatePayslipPdf(details);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+    assert.ok(pdf.length > 1000);
+  });
 });

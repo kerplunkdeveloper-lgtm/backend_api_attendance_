@@ -15,6 +15,12 @@ router.post("/late-coming-lop", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "
 router.put("/late-coming-lop/:id", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"), policyController.updateLateComingRule);
 router.delete("/late-coming-lop/:id", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"), policyController.deleteLateComingRule);
 
+const shortHoursRoles = authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "FINANCE_PAYROLL_ADMIN", "MANAGER", "HR");
+router.get("/short-hours", policyController.listShortHoursPolicies);
+router.post("/short-hours", shortHoursRoles, policyController.createShortHoursPolicy);
+router.put("/short-hours/:id", shortHoursRoles, policyController.updateShortHoursPolicy);
+router.delete("/short-hours/:id", shortHoursRoles, policyController.deleteShortHoursPolicy);
+
 // Only Admin can update the policy
 router.put(
   "/",

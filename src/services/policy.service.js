@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const { boundedNumber, normalizeWeeklyOffDays, workingDaysFromWeeklyOff } = require("../utils/policyValidation");
 const { policySelect } = require("../utils/prismaSelects");
 const { normalizeCycleDay, normalizeDayBasis } = require("../utils/payrollCycle");
+const { normalizeTiers, rangesOverlap } = require("../utils/shortHoursPolicy");
 
 const parsePolicyDate = (label, value) => {
   if (value === null || value === "") return null;
@@ -407,6 +408,83 @@ class PolicyService {
   async deleteLateComingRule(organizationId, id) {
     const result = await prisma.lateComingLopRule.deleteMany({ where: { id, organizationId } });
     if (!result.count) throw new Error("Late-coming LOP rule not found");
+  }
+
+  // ── Short-hours pay policies (tiered pay for days below the shift target, by date range) ──
+  _presentShortHours(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      effectiveFrom: policyDateKey(row.effectiveFrom),
+      effectiveTo: policyDateKey(row.effectiveTo),
+      tiers: normalizeTiers(row.tiers),
+      isActive: row.isActive,
+      remarks: row.remarks,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  async listShortHoursPolicies(organizationId) {
+    const rows = await prisma.shortHoursPolicy.findMany({ where: { organizationId }, orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }] });
+    return rows.map((row) => this._presentShortHours(row));
+  }
+
+  async _assertNoOverlap(organizationId, { id, effectiveFrom, effectiveTo, isActive }) {
+    if (!isActive) return;
+    const others = await prisma.shortHoursPolicy.findMany({ where: { organizationId, isActive: true, ...(id ? { NOT: { id } } : {}) } });
+    const clash = others.find((other) => rangesOverlap(effectiveFrom, effectiveTo, policyDateKey(other.effectiveFrom), policyDateKey(other.effectiveTo)));
+    if (clash) {
+      const error = new Error(`These dates overlap the active policy "${clash.name}" (${policyDateKey(clash.effectiveFrom)} to ${policyDateKey(clash.effectiveTo) || "no end date"}). End that policy first or choose different dates.`);
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+
+  async saveShortHoursPolicy(organizationId, actorUserId, data, id = null) {
+    const existing = id ? await prisma.shortHoursPolicy.findFirst({ where: { id, organizationId } }) : null;
+    if (id && !existing) {
+      const error = new Error("Short-hours policy not found");
+      error.statusCode = 404;
+      throw error;
+    }
+    const name = String(data.name ?? existing?.name ?? "").trim();
+    if (!name || name.length > 80) {
+      const error = new Error("Give the policy a name (up to 80 characters).");
+      error.statusCode = 400;
+      throw error;
+    }
+    const effectiveFromDate = data.effectiveFrom !== undefined ? parsePolicyDate("Start date", data.effectiveFrom) : existing?.effectiveFrom;
+    const effectiveToDate = data.effectiveTo !== undefined ? parsePolicyDate("End date", data.effectiveTo) : existing?.effectiveTo ?? null;
+    if (!effectiveFromDate) {
+      const error = new Error("Choose the date this policy starts from.");
+      error.statusCode = 400;
+      throw error;
+    }
+    const effectiveFrom = policyDateKey(effectiveFromDate);
+    const effectiveTo = policyDateKey(effectiveToDate);
+    if (effectiveTo && effectiveTo < effectiveFrom) {
+      const error = new Error("The end date cannot be before the start date.");
+      error.statusCode = 400;
+      throw error;
+    }
+    const tiers = normalizeTiers(data.tiers ?? existing?.tiers);
+    const isActive = data.isActive === undefined ? existing?.isActive ?? true : parseBoolean(data.isActive);
+    await this._assertNoOverlap(organizationId, { id, effectiveFrom, effectiveTo, isActive });
+    const payload = { name, effectiveFrom: effectiveFromDate, effectiveTo: effectiveToDate, tiers, isActive, remarks: data.remarks === undefined ? existing?.remarks ?? null : String(data.remarks || "").trim() || null };
+    const row = id
+      ? await prisma.shortHoursPolicy.update({ where: { id }, data: payload })
+      : await prisma.shortHoursPolicy.create({ data: { ...payload, organizationId, createdById: actorUserId || null } });
+    return this._presentShortHours(row);
+  }
+
+  async deleteShortHoursPolicy(organizationId, id) {
+    const result = await prisma.shortHoursPolicy.deleteMany({ where: { id, organizationId } });
+    if (!result.count) {
+      const error = new Error("Short-hours policy not found");
+      error.statusCode = 404;
+      throw error;
+    }
   }
 }
 

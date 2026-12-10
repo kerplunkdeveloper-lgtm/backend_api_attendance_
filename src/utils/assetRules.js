@@ -67,7 +67,13 @@ const assetRules = {
   /** People who have left (terminated or deactivated) cannot be given equipment. */
   assertWorking(employee, workingStatuses) {
     if (!workingStatuses.includes(employee.status)) {
-      fail("This employee has left the company, so assets can no longer be assigned to them.", 409);
+      const name = [employee.firstName, employee.lastName].filter(Boolean).join(" ");
+      const employeeLabel = name && employee.employeeCode
+        ? `Employee ${name} (${employee.employeeCode})`
+        : name || employee.employeeCode
+          ? `Employee ${name || employee.employeeCode}`
+          : "This employee";
+      fail(`${employeeLabel} has left the company, so assets can no longer be assigned to them.`, 409);
     }
   },
 

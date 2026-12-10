@@ -153,12 +153,19 @@ const productiveMinutesForShift = (shift) => {
   return Math.max(1, scheduledMinutes - breakMinutes - lunchMinutes);
 };
 
+const { payFractionFor, policyForDate } = require("../utils/shortHoursPolicy");
 const policyDateKey = (value) => value instanceof Date
   ? toIsoKey(value)
   : value ? String(value).slice(0, 10) : null;
 
+// Payslip fields behind each earnings/deductions line, used to add year-to-date (YTD) figures.
+const EARNING_YTD_FIELDS = { "Earned Basic (before deductions)": "baseSalary", "House Rent Allowance (HRA)": "hra", "Transport Allowance": "transport", "Special Allowance": "special", "Other Allowance": "otherAllowance", "Location-based Travel Allowance": "travelAllowance", "Approved Expense Reimbursements": "reimbursements" };
+const DEDUCTION_YTD_FIELDS = { "Late Arrival Deduction": "lateDeduction", "Short Working Hours Deduction": "hoursShortfallDeduction", "Permission / Excess Hours Deduction": "permissionDeduction", "Extra Break Deduction": "breakDeduction", "Extra Lunch Deduction": "lunchDeduction", "Provident Fund (PF)": "pfDeduction", "Employee State Insurance (ESI)": "esiDeduction", "Professional Tax (PT)": "ptDeduction", "Tax Deducted at Source (TDS)": "tdsDeduction", "Loan / Advance Recovery": "loanRecovery" };
+const ytdFieldFor = (line, map, prefixes) => map[line.label] || Object.entries(prefixes).find(([prefix]) => String(line.label).startsWith(prefix))?.[1] || null;
+const YTD_SELECT = { month: true, year: true, status: true, baseSalary: true, hra: true, transport: true, special: true, otherAllowance: true, overtimePay: true, travelAllowance: true, reimbursements: true, unpaidLeaveDeduction: true, lateDeduction: true, hoursShortfallDeduction: true, permissionDeduction: true, breakDeduction: true, lunchDeduction: true, pfDeduction: true, esiDeduction: true, ptDeduction: true, tdsDeduction: true, loanRecovery: true, grossSalary: true, allowancesTotal: true, deductionsTotal: true, netSalary: true };
+
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240 }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -291,7 +298,18 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
         + (lunchDeductionEnabledForDay ? Math.max(0, Number(attendance?.lunchMinutes || 0) - Number(allowedLunchMinutes || 0)) : 0)
       : 0;
     const shortfallMinutes = Math.max(0, rawShortfallMinutes - pauseMinutesHandledSeparately);
-    const hoursShortfallDeduction = round2((shortfallMinutes / requiredProductiveMinutes) * Number(dailyRate || 0));
+    let hoursShortfallDeduction = round2((shortfallMinutes / requiredProductiveMinutes) * Number(dailyRate || 0));
+    // Tiered short-hours policy (for example 8h full, 4h half, below 4h no pay) replaces the pro-rata
+    // charge on completed worked days inside its effective dates. Minutes already covered by an approved
+    // permission or charged as break/lunch deduction are credited so nothing is charged twice.
+    const shortHoursPolicy = isWorkedDay && pauseClosed && !halfDayLeaveByKey.has(dateKey) ? policyForDate(shortHoursPolicies, dateKey) : null;
+    let shortHoursPayPercent = null;
+    if (shortHoursPolicy) {
+      const creditedMinutes = workingMinutes + approvedPermissionMinutes + pauseMinutesHandledSeparately;
+      const fraction = payFractionFor(creditedMinutes, requiredProductiveMinutes, shortHoursPolicy.tiers);
+      shortHoursPayPercent = Math.round(fraction * 10000) / 100;
+      hoursShortfallDeduction = round2(Number(dailyRate || 0) * (1 - fraction));
+    }
     const breakPause = calculatePauseDeduction({
       enabled: pauseClosed && breakDeductionEnabledForDay,
       actualMinutes: attendance?.breakMinutes,
@@ -333,6 +351,8 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       approvedPermissionMinutes,
       shortfallMinutes,
       hoursShortfallDeduction,
+      shortHoursPolicyName: shortHoursPolicy?.name || null,
+      shortHoursPayPercent,
       breakMinutes: Number(attendance?.breakMinutes || 0),
       lunchMinutes: Number(attendance?.lunchMinutes || 0),
       allowedBreakMinutes: Number(allowedBreakMinutes || 0),
@@ -578,12 +598,13 @@ class PayrollService {
    * allowance are deducted at the org's day basis (actual days, fixed 30, or working days).
    */
   async _getCalculationContext(organizationId) {
-    const [policy, lateComingRules, todayDate] = await Promise.all([
+    const [policy, lateComingRules, shortHoursPolicies, todayDate] = await Promise.all([
       policyService.getPolicy(organizationId),
       policyService.listLateComingRules(organizationId),
+      policyService.listShortHoursPolicies(organizationId),
       getOrgDateOnly(organizationId),
     ]);
-    return { policy, lateComingRules, todayDate };
+    return { policy, lateComingRules, shortHoursPolicies, todayDate };
   }
 
   async calculateEmployeePayroll(organizationId, employeeId, month, year, context = null) {
@@ -591,7 +612,7 @@ class PayrollService {
     const y = parseInt(year);
 
     const calculationContext = context || await this._getCalculationContext(organizationId);
-    const { policy, lateComingRules, todayDate } = calculationContext;
+    const { policy, lateComingRules, shortHoursPolicies = [], todayDate } = calculationContext;
     const period = getPayrollPeriod(m, y, policy.payrollCycleStartDay, policy.payrollCycleEndDay);
     const maxLatesBeforeDeduction = policy.maxLatesBeforeDeduction;
     const lateDeductionPercent = policy.lateDeductionPercent;
@@ -813,6 +834,7 @@ class PayrollService {
       requiredProductiveMinutes: productiveMinutesForShift(employee.shift),
       overtimeMultiplier,
       lateComingRules,
+      shortHoursPolicies,
       maxLatesBeforeDeduction,
       lateDeductionPercent,
       pausePolicy: policy,
@@ -1995,6 +2017,46 @@ class PayrollService {
   }
 
   /**
+   * Year-to-date totals for the financial year (April to March) up to and including this payslip.
+   * Earlier months count when they are pending approval, approved or disbursed; the current payslip always counts.
+   */
+  async _computePayslipYtd(organizationId, payslip, earnings, deductions, gross) {
+    const fyStartYear = payslip.month >= 4 ? payslip.year : payslip.year - 1;
+    const startIndex = fyStartYear * 12 + 4;
+    const currentIndex = payslip.year * 12 + payslip.month;
+    const earlier = prisma.payslip?.findMany
+      ? await prisma.payslip.findMany({
+          where: { organizationId, employeeId: payslip.employeeId, year: { in: [fyStartYear, fyStartYear + 1] }, status: { in: ["PENDING_APPROVAL", "APPROVED", "DISBURSED"] } },
+          select: YTD_SELECT,
+        })
+      : [];
+    const rows = earlier.filter((row) => {
+      const index = row.year * 12 + row.month;
+      return index >= startIndex && index < currentIndex;
+    });
+    rows.push(payslip);
+    const sum = (field) => money.round(rows.reduce((total, row) => total + Number(row[field] || 0), 0));
+    const rowGross = (row) => Number(row.grossSalary || (Number(row.baseSalary || 0) + Number(row.allowancesTotal || 0) + Number(row.overtimePay || 0) + Number(row.travelAllowance || 0)));
+    for (const line of earnings) {
+      const field = ytdFieldFor(line, EARNING_YTD_FIELDS, { "Overtime Pay": "overtimePay" });
+      line.ytd = field ? sum(field) : Number(line.amount);
+    }
+    for (const line of deductions) {
+      const field = ytdFieldFor(line, DEDUCTION_YTD_FIELDS, { "Loss of Pay": "unpaidLeaveDeduction" });
+      line.ytd = field ? sum(field) : Number(line.amount);
+    }
+    return {
+      financialYear: `${fyStartYear}-${String(fyStartYear + 1).slice(-2)}`,
+      months: rows.length,
+      totals: {
+        grossSalary: money.round(rows.reduce((total, row) => total + (row === payslip ? gross : rowGross(row)), 0)),
+        totalDeductions: sum("deductionsTotal"),
+        netSalary: sum("netSalary"),
+      },
+    };
+  }
+
+  /**
    * 10. Get Detailed Payslip with Company Letterhead, Bank Info & Amount in Words for PDF
    */
   async getPayslipDetails(organizationId, payslipId, restrictToEmployeeId = null) {
@@ -2133,6 +2195,8 @@ class PayrollService {
       }] : []),
     ];
 
+    const ytd = await this._computePayslipYtd(organizationId, payslip, earnings, deductions, gross);
+
     const loanRecoveryDetails = prisma.loanRepayment?.findMany
       ? (await prisma.loanRepayment.findMany({
           where: { organizationId, employeeId: payslip.employeeId, month: payslip.month, year: payslip.year, source: "PAYROLL" },
@@ -2180,6 +2244,7 @@ class PayrollService {
         dateOfJoining: payslip.employee.dateOfJoining ? payslip.employee.dateOfJoining.toISOString().split("T")[0] : "N/A",
         panNumber: payslip.employee.panNumber || null,
         uanNumber: payslip.employee.uanNumber || null,
+        esiNumber: payslip.employee.esiNumber || null,
         bankName: payslip.employee.bankName || null,
         accountNumber: payslip.employee.bankAccountNumber
           ? maskAccount(payslip.employee.bankAccountNumber)
@@ -2222,6 +2287,7 @@ class PayrollService {
       },
       earnings,
       deductions,
+      ytd,
       totals: {
         configuredBaseSalary: monthlyBasicForSlip(payslip, payslip.employee.salaryStructure, payslip.employee.dateOfJoining),
         baseSalary: Number(payslip.baseSalary),
