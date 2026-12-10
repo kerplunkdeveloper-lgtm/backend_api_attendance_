@@ -9,6 +9,18 @@ const router = express.Router();
 
 router.use(authenticate);
 
+// Employee registration and organization scoped review workflow.
+router.get("/categories", assetController.categories);
+router.post("/self", assetController.selfSubmit);
+router.get("/my-submissions", assetController.mySubmissions);
+router.post("/my-submissions/:id/resubmit", assetController.resubmit);
+router.get("/approvals", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), assetController.approvals);
+router.post("/approvals/:approvalId/decision", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), assetController.decideApproval);
+router.get("/settings", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), assetController.settings);
+router.put("/settings", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), assetController.settings);
+router.post("/categories", assetController.createCategory);
+router.put("/categories/:id", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), assetController.updateCategory);
+
 // 1. Employee self-service: View assigned assets & custody history
 router.get("/my-assets", assetController.getMyAssets);
 

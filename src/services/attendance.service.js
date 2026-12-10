@@ -827,6 +827,16 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
       },
     });
 
+    // Planned OT can be approved before the employee punches in. Attach that
+    // date-specific request when the real attendance row is created so the
+    // punch screen, attendance history and OT session all share one record.
+    if (typeof tx.overtimeRequest?.updateMany === "function") {
+      await tx.overtimeRequest.updateMany({
+        where: { organizationId, employeeId: employee.id, plannedDate: today, attendanceId: null },
+        data: { attendanceId: record.id },
+      });
+    }
+
     const event = await tx.attendanceEvent.create({
       data: {
         attendanceId: record.id,
@@ -2803,7 +2813,47 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
       return presentAttendanceEmployeeImage(holiday && row.status !== "HOLIDAY" ? { ...row, holidayName: holiday.holidayName, holidayType: holiday.holidayType } : row);
     });
   combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  const paged = await withApprovedShoots(organizationId, needsVirtualRows ? combined.slice(skip, skip + take) : combined);
+  let paged = await withApprovedShoots(organizationId, needsVirtualRows ? combined.slice(skip, skip + take) : combined);
+  const onLeaveRows = paged.filter((row) => row.status === "ON_LEAVE");
+  if (onLeaveRows.length && typeof prisma.leaveRequest?.findMany === "function") {
+    const attendanceKeys = new Set(onLeaveRows.map((row) => `${row.employeeId}:${dateKey(row.date)}`));
+    const employeeIds = [...new Set(onLeaveRows.map((row) => row.employeeId))];
+    const leaveRequests = await prisma.leaveRequest.findMany({
+      where: {
+        organizationId,
+        employeeId: { in: employeeIds },
+        status: "APPROVED",
+        startDate: { lte: getTodayDateOnly(new Date(Math.max(...onLeaveRows.map((row) => new Date(row.date).getTime())))) },
+        endDate: { gte: getTodayDateOnly(new Date(Math.min(...onLeaveRows.map((row) => new Date(row.date).getTime())))) },
+      },
+      select: {
+        employeeId: true,
+        leaveType: { select: { id: true, name: true, code: true, isPaid: true } },
+        startDate: true,
+        endDate: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    const leaveTypeByAttendanceKey = new Map();
+    for (const request of leaveRequests) {
+      const startKey = dateKey(request.startDate);
+      const endKey = dateKey(request.endDate);
+      for (const key of attendanceKeys) {
+        const separator = key.indexOf(":");
+        const rowEmployeeId = key.slice(0, separator);
+        const rowDate = key.slice(separator + 1);
+        if (rowEmployeeId === request.employeeId && rowDate >= startKey && rowDate <= endKey && !leaveTypeByAttendanceKey.has(key)) {
+          leaveTypeByAttendanceKey.set(key, request.leaveType);
+        }
+      }
+    }
+    paged = paged.map((row) => {
+      if (row.status !== "ON_LEAVE") return row;
+      const leaveType = leaveTypeByAttendanceKey.get(`${row.employeeId}:${dateKey(row.date)}`);
+      return leaveType ? { ...row, leaveType } : row;
+    });
+  }
   // Count only the virtual rows that were actually appended above.
   const combinedTotal = total + (addAbsent ? virtualAbsent.length : 0) + (addHoliday ? virtualHoliday.length : 0) + (addWeekOff ? virtualWeekOff.length : 0);
   return {

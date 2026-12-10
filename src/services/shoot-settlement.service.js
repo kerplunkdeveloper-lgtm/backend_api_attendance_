@@ -179,12 +179,19 @@ class ShootSettlementService {
       return rejected;
     }
     const policy = await policyService.getPolicy(organizationId);
-    const submittedAllowanceAmount = Math.round(sumItems(row.allowances) * 100) / 100;
     const submittedExpenseAmount = Math.round(sumItems(row.expenses) * 100) / 100;
     const approvedShootMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootMinutes, row.shootMinutes))), Math.max(0, row.shootMinutes));
     const approvedTravelOtMinutes = 0;
-    const configuredTravelAllowance = Math.max(0, number(row.travelAllowanceAmount));
-    const approvedAllowanceAmount = Math.min(Math.max(configuredTravelAllowance, Math.round(number(body.approvedAllowanceAmount, submittedAllowanceAmount) * 100) / 100), submittedAllowanceAmount);
+    const requestedTravelAllowance = Object.prototype.hasOwnProperty.call(body, "travelAllowanceAmount")
+      ? (typeof body.travelAllowanceAmount === "number" ? body.travelAllowanceAmount : Number.NaN)
+      : number(row.travelAllowanceAmount);
+    if (!Number.isFinite(requestedTravelAllowance) || requestedTravelAllowance < 0 || requestedTravelAllowance > 99999999.99) {
+      throw fail("Travel allowance must be between 0 and 99,999,999.99.");
+    }
+    const configuredTravelAllowance = Math.round(requestedTravelAllowance * 100) / 100;
+    const submittedNonTravelAllowanceAmount = sumItems((Array.isArray(row.allowances) ? row.allowances : []).filter((item) => String(item?.category || "").toLowerCase() !== "location-based travel allowance"));
+    const adjustedSubmittedAllowanceAmount = submittedNonTravelAllowanceAmount + configuredTravelAllowance;
+    const approvedAllowanceAmount = Math.min(Math.max(configuredTravelAllowance, Math.round(number(body.approvedAllowanceAmount, adjustedSubmittedAllowanceAmount) * 100) / 100), adjustedSubmittedAllowanceAmount);
     const approvedExpenseAmount = Math.min(Math.max(0, Math.round(number(body.approvedExpenseAmount, submittedExpenseAmount) * 100) / 100), submittedExpenseAmount);
     const salary = row.employee.salaryStructure;
     const salaryBase = policy.shootOtSalaryBasis === "MONTHLY_CTC" ? number(salary?.monthlyCtc) : number(salary?.baseSalary);
@@ -193,7 +200,7 @@ class ShootSettlementService {
     const shootOtPay = hourlyRate * (row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0) / 60 * number(policy.shootOtMultiplier, 1.5);
     const finalOtPay = Math.round(shootOtPay * 100) / 100;
     const approved = await prisma.$transaction(async (tx) => {
-      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
+      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, travelAllowanceAmount: configuredTravelAllowance, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
       if (row.recoveryLeaveRequested && row.recoveryLeaveEligible && row.recoveryLeaveDate) {
         const leaveType = await tx.leaveType.upsert({ where: { organizationId_code: { organizationId, code: "RECOVERY" } }, update: { name: "Recovery Leave", isPaid: true, isActive: true }, create: { organizationId, name: "Recovery Leave", code: "RECOVERY", daysAllowed: 365, isPaid: true, isActive: true } });
         const existingLeave = await tx.leaveRequest.findFirst({ where: { organizationId, employeeId: row.employeeId, leaveTypeId: leaveType.id, startDate: row.recoveryLeaveDate, endDate: row.recoveryLeaveDate, reason: { contains: row.id } }, select: { id: true } });
@@ -201,7 +208,7 @@ class ShootSettlementService {
       }
       return updated;
     });
-    await audit(organizationId, reviewerUserId, "APPROVE", row, "SHOOT_SETTLEMENT_APPROVED", { approvedShootMinutes, approvedAllowanceAmount, approvedExpenseAmount });
+    await audit(organizationId, reviewerUserId, "APPROVE", row, "SHOOT_SETTLEMENT_APPROVED", { approvedShootMinutes, approvedAllowanceAmount, approvedExpenseAmount, configuredTravelAllowance });
     await notifyEmployee(organizationId, row.employee.userId, "Shoot settlement approved", "Your shoot settlement was approved.");
     return approved;
   }

@@ -30,6 +30,8 @@ class PolicyController {
         details: {
           breakDeductionEnabled: result.breakDeductionEnabled,
           lunchDeductionEnabled: result.lunchDeductionEnabled,
+          pauseDeductionStartDate: result.pauseDeductionStartDate,
+          pauseDeductionEndDate: result.pauseDeductionEndDate,
           breakGraceMinutes: result.breakGraceMinutes,
           lunchGraceMinutes: result.lunchGraceMinutes,
           pauseDeductionSalaryBasis: result.pauseDeductionSalaryBasis,

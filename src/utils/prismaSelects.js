@@ -55,6 +55,8 @@ const policySelect = {
   lateDeductionPercent: true,
   breakDeductionEnabled: true,
   lunchDeductionEnabled: true,
+  pauseDeductionStartDate: true,
+  pauseDeductionEndDate: true,
   breakGraceMinutes: true,
   lunchGraceMinutes: true,
   pauseDeductionSalaryBasis: true,

@@ -7,11 +7,13 @@ stubSideEffects();
 let exitRecord;
 let settlementWrites;
 let loanClosures;
+let exitStatusWrites;
+let employeeStatusWrites;
 
 const tx = {
   finalSettlement: { update: async ({ data }) => ({ ...exitRecord.finalSettlement, ...data }) },
-  employeeExit: { update: async ({ data }) => ({ id: "exit-1", ...data }) },
-  employee: { update: async () => ({}) },
+  employeeExit: { update: async ({ data }) => { exitStatusWrites.push(data.status); return { id: "exit-1", ...data }; } },
+  employee: { update: async ({ data }) => { employeeStatusWrites.push(data.status); return {}; } },
   loanAdvance: {
     findMany: async () => [{ outstanding: 4000 }],
     updateMany: async (args) => {
@@ -47,6 +49,7 @@ const baseExit = (overrides = {}) => ({
   id: "exit-1",
   organizationId: "org-1",
   employeeId: "emp-1",
+  exitType: "RESIGNATION",
   status: "RESIGNED",
   isNoticeWaived: true,
   noticePeriodDays: 30,
@@ -73,6 +76,8 @@ describe("final settlement", () => {
   beforeEach(() => {
     settlementWrites = [];
     loanClosures = [];
+    exitStatusWrites = [];
+    employeeStatusWrites = [];
     exitRecord = baseExit();
   });
 
@@ -113,5 +118,21 @@ describe("final settlement", () => {
     assert.equal(result.success, true);
     assert.equal(loanClosures.length, 1);
     assert.equal(loanClosures[0].data.status, "CLOSED");
+  });
+
+  it("completes a resignation as relieved rather than terminated", async () => {
+    exitRecord = baseExit({ finalSettlement: { status: "DRAFT", netPayable: 1200, loanOrAdvanceRecovery: 0 } });
+    const result = await offboardingService.disburseSettlementAndTerminate("org-1", "exit-1", {}, { email: "a@b.c" });
+    assert.equal(result.exit.status, "SETTLED");
+    assert.deepEqual(exitStatusWrites, ["SETTLED"]);
+    assert.deepEqual(employeeStatusWrites, ["INACTIVE"]);
+  });
+
+  it("marks an employee terminated only when the exit type is termination", async () => {
+    exitRecord = baseExit({ exitType: "TERMINATION", finalSettlement: { status: "DRAFT", netPayable: 1200, loanOrAdvanceRecovery: 0 } });
+    const result = await offboardingService.disburseSettlementAndTerminate("org-1", "exit-1", {}, { email: "a@b.c" });
+    assert.equal(result.exit.status, "TERMINATED");
+    assert.deepEqual(exitStatusWrites, ["TERMINATED"]);
+    assert.deepEqual(employeeStatusWrites, ["TERMINATED"]);
   });
 });
