@@ -260,6 +260,7 @@ app.use("/onboarding", onboardingRoutes);
 app.use("/upload", uploadRoutes);
 app.use("/expenses", expenseRoutes);
 app.use("/policy", policyRoutes);
+app.use("/travel-allowances", travelAllowanceRoutes);
 app.use("/compoff", compOffRoutes);
 app.use("/overtime", overtimeRoutes);
 app.use("/overtime-allocations", overtimeAllocationRoutes);
