@@ -657,6 +657,14 @@ class LeaveService {
 
     const start = await getOrgDateOnly(organizationId, new Date(startDate));
     const end = await getOrgDateOnly(organizationId, new Date(endDate));
+    const today = await getOrgDateOnly(organizationId, new Date());
+
+    if (start < today) {
+      const error = new Error("Leave cannot be applied for a completed date. Choose today or a future date.");
+      error.statusCode = 400;
+      error.code = "PAST_LEAVE_DATE";
+      throw error;
+    }
 
     if (end < start) {
       const error = new Error("End date cannot be before start date");

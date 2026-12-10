@@ -79,6 +79,34 @@ class PolicyController {
       return res.status(200).json({ success: true, message: "Late-coming LOP rule deleted" });
     } catch (error) { return sendControllerError(res, error); }
   }
+
+  async listShortHoursPolicies(req, res) {
+    try {
+      const result = await policyService.listShortHoursPolicies(req.user.organizationId);
+      return res.status(200).json({ success: true, policies: result, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  }
+
+  async createShortHoursPolicy(req, res) {
+    try {
+      const result = await policyService.saveShortHoursPolicy(req.user.organizationId, req.user.id, req.body);
+      return res.status(201).json({ success: true, message: "Short-hours policy created", policy: result, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  }
+
+  async updateShortHoursPolicy(req, res) {
+    try {
+      const result = await policyService.saveShortHoursPolicy(req.user.organizationId, req.user.id, req.body, req.params.id);
+      return res.status(200).json({ success: true, message: "Short-hours policy updated", policy: result, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  }
+
+  async deleteShortHoursPolicy(req, res) {
+    try {
+      await policyService.deleteShortHoursPolicy(req.user.organizationId, req.params.id);
+      return res.status(200).json({ success: true, message: "Short-hours policy deleted" });
+    } catch (error) { return sendControllerError(res, error); }
+  }
 }
 
 module.exports = new PolicyController();

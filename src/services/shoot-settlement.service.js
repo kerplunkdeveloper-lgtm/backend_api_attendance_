@@ -80,7 +80,7 @@ class ShootSettlementService {
     const enteredTravelMinutes = travelCalculation
       ? Math.round(travelCalculation.travelHours * 60)
       : body.travelMinutes !== undefined && body.travelMinutes !== null ? Math.round(number(body.travelMinutes)) : null;
-    if (enteredTravelMinutes !== null && enteredTravelMinutes <= 0) throw fail("Enter total travel hours greater than zero.");
+    if (enteredTravelMinutes !== null && enteredTravelMinutes < 0) throw fail("Travel hours cannot be negative.");
     if (enteredTravelMinutes === null && (!travelStart || !travelEnd || Number.isNaN(travelStart.getTime()) || Number.isNaN(travelEnd.getTime()) || travelEnd <= travelStart)) throw fail("Enter total travel hours.");
     const travelMinutes = enteredTravelMinutes ?? minutesBetween(travelStart, travelEnd);
     const shootStart = body.shootStart ? new Date(body.shootStart) : null;

@@ -66,7 +66,7 @@ describe("overtime request by date", () => {
     assert.equal(createdRequest, null);
   });
 
-  it("requires the regular shift punch-out before an OT request", async () => {
+  it("allows a planned OT request before the regular shift punch-out", async () => {
     shiftForRequest = { id: "shift-demo", startTime: "09:00", endTime: "18:00", overtimeStartTime: null };
     regularCheckOut = null;
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -74,10 +74,9 @@ describe("overtime request by date", () => {
     }).formatToParts(new Date());
     const date = `${parts.find((p) => p.type === "year").value}-${parts.find((p) => p.type === "month").value}-${parts.find((p) => p.type === "day").value}`;
 
-    await assert.rejects(
-      overtime.requestOvertime("org-1", "user-1", { date, startTime: "19:00", endTime: "20:00", reason: "Post-shift work" }),
-      (error) => error.statusCode === 400 && /regular shift punch-in and punch-out/.test(error.message),
-    );
-    assert.equal(createdRequest, null);
+    // Planned OT is approved first and started later, so no punch-out is needed at request time.
+    const result = await overtime.requestOvertime("org-1", "user-1", { date, startTime: "19:00", endTime: "20:00", reason: "Post-shift work" });
+    assert.equal(result.request.status, "PENDING");
+    assert.equal(createdRequest.employeeId, "emp-1");
   });
 });

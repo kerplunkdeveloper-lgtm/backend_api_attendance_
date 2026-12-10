@@ -1,6 +1,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { mockPrisma, stubSideEffects } = require("./helpers/mockPrisma");
+const futureLeaveDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 stubSideEffects();
 
@@ -30,8 +31,8 @@ const createdRequest = {
   organizationId: "org-1",
   employeeId: "emp-1",
   leaveTypeId: "lt-1",
-  startDate: new Date("2026-09-21T00:00:00.000Z"),
-  endDate: new Date("2026-09-21T00:00:00.000Z"),
+  startDate: new Date(`${futureLeaveDate}T00:00:00.000Z`),
+  endDate: new Date(`${futureLeaveDate}T00:00:00.000Z`),
   totalDays: 1,
   status: "PENDING",
   leaveType,
@@ -132,8 +133,8 @@ describe("leave", () => {
   it("applies a leave request and approval increments used balance", async () => {
     const applied = await leaveService.createLeaveRequest("user-1", "org-1", {
       leaveTypeId: "lt-1",
-      startDate: "2026-09-21",
-      endDate: "2026-09-21",
+      startDate: futureLeaveDate,
+      endDate: futureLeaveDate,
       reason: "Family",
     });
     assert.equal(applied.status, "PENDING");

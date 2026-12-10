@@ -4,6 +4,9 @@
  * amount-in-words line. Draws page 1 only; the caller appends the punch log page.
  */
 const STATEMENT_TEMPLATE_KEY = "STATEMENT_CLASSIC";
+const STATEMENT_YTD_TEMPLATE_KEY = "STATEMENT_YTD";
+const isStatementTemplate = (key) => key === STATEMENT_TEMPLATE_KEY || key === STATEMENT_YTD_TEMPLATE_KEY;
+const plainAmount = (value) => Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, helpers }) {
   const { PAGE_W, L, R, W } = geometry;
@@ -18,6 +21,9 @@ function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, help
   const showBank = template.showBankDetails ?? true;
   const showPan = template.showPanUan ?? true;
   const showWords = template.showNetSalaryInWords ?? true;
+  const showYtd = template.templateKey === STATEMENT_YTD_TEMPLATE_KEY;
+  const ytdTotals = details.ytd?.totals || {};
+  const money = showYtd ? plainAmount : formatInr;
 
   let y = 40;
 
@@ -105,6 +111,7 @@ function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, help
   const ids = [];
   if (showPan) {
     ids.push(["PAN", emp.panNumber], ["UAN", emp.uanNumber]);
+    if (showYtd) ids.push(["ESI No", emp.esiNumber]);
   }
   if (showBank) {
     ids.push(["Bank A/C", emp.accountNumber], ["IFSC", emp.ifscCode]);
@@ -142,28 +149,32 @@ function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, help
   doc.moveTo(L, y + headH).lineTo(R, y + headH).lineWidth(0.7).strokeColor(border).stroke();
 
   const heads = [["EARNINGS", L], ["DEDUCTIONS", L + halfW]];
+  // With YTD each half has two number columns: AMOUNT then YTD (right-aligned).
+  const ytdRight = (x) => x + halfW - 10;
+  const amountRight = (x) => (showYtd ? x + halfW - 82 : x + halfW - 12);
+  const numW = showYtd ? 66 : halfW - 12;
   heads.forEach(([label, x]) => {
     doc.font("Helvetica-Bold").fontSize(8).fillColor(muted);
     text(label, x + 12, y + 9, { characterSpacing: 0.5 });
-    text("AMOUNT", x, y + 9, { width: halfW - 12, align: "right", characterSpacing: 0.5 });
+    text(showYtd ? "AMOUNT" : "AMOUNT", amountRight(x) - numW, y + 9, { width: numW, align: "right", characterSpacing: 0.5 });
+    if (showYtd) text("YTD", ytdRight(x) - 66, y + 9, { width: 66, align: "right", characterSpacing: 0.5 });
   });
 
   for (let i = 0; i < count; i += 1) {
     const rowY = y + headH + i * rowH + (rowH - 9) / 2;
     const earn = earnings[i];
     const ded = deductions[i];
-    if (earn) {
-      doc.font("Helvetica").fontSize(8.5).fillColor(ink);
-      text(earn.label, L + 12, rowY, { width: halfW - 100, ellipsis: true });
+    [[earn, L], [ded, L + halfW]].forEach(([line, x]) => {
+      if (!line) return;
+      doc.font("Helvetica").fontSize(showYtd ? 8 : 8.5).fillColor(ink);
+      text(line.label, x + 12, rowY, { width: showYtd ? halfW - 170 : halfW - 100, ellipsis: true, height: showYtd ? 10 : undefined });
       doc.font("Helvetica-Bold");
-      text(formatInr(earn.amount), L, rowY, { width: halfW - 12, align: "right" });
-    }
-    if (ded) {
-      doc.font("Helvetica").fontSize(8.5).fillColor(ink);
-      text(ded.label, L + halfW + 12, rowY, { width: halfW - 100, ellipsis: true });
-      doc.font("Helvetica-Bold");
-      text(formatInr(ded.amount), L + halfW, rowY, { width: halfW - 12, align: "right" });
-    }
+      text(money(line.amount), amountRight(x) - numW, rowY, { width: numW, align: "right" });
+      if (showYtd) {
+        doc.font("Helvetica").fillColor(body);
+        text(money(line.ytd ?? line.amount), ytdRight(x) - 66, rowY, { width: 66, align: "right" });
+      }
+    });
   }
 
   const totalY = y + tableH - totalH;
@@ -172,9 +183,14 @@ function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, help
   const totalDeductions = details.totals?.totalDeductions ?? 0;
   doc.font("Helvetica-Bold").fontSize(8.5).fillColor(ink);
   text("Gross Earnings", L + 12, totalY + 10);
-  text(formatInr(gross), L, totalY + 10, { width: halfW - 12, align: "right" });
+  text(money(gross), amountRight(L) - numW, totalY + 10, { width: numW, align: "right" });
   text("Total Deductions", L + halfW + 12, totalY + 10);
-  text(formatInr(totalDeductions), L + halfW, totalY + 10, { width: halfW - 12, align: "right" });
+  text(money(totalDeductions), amountRight(L + halfW) - numW, totalY + 10, { width: numW, align: "right" });
+  if (showYtd) {
+    doc.font("Helvetica").fillColor(body);
+    text(money(ytdTotals.grossSalary ?? gross), ytdRight(L) - 66, totalY + 10, { width: 66, align: "right" });
+    text(money(ytdTotals.totalDeductions ?? totalDeductions), ytdRight(L + halfW) - 66, totalY + 10, { width: 66, align: "right" });
+  }
 
   y += tableH + 16;
 
@@ -225,4 +241,4 @@ function drawStatementPage(doc, { details, logoBuf, signatureBuf, geometry, help
   void PAGE_W;
 }
 
-module.exports = { drawStatementPage, STATEMENT_TEMPLATE_KEY };
+module.exports = { drawStatementPage, STATEMENT_TEMPLATE_KEY, STATEMENT_YTD_TEMPLATE_KEY, isStatementTemplate };

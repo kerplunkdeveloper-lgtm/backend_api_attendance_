@@ -1,6 +1,7 @@
 const prisma = require("../config/database");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const { assetRules } = require("../utils/assetRules");
+const { presentEmployeeImage } = require("../utils/privateMediaUrls");
 const notificationService = require("./notification.service");
 
 const CATEGORY_PREFIXES = {
@@ -113,8 +114,10 @@ class AssetService {
             employeeCode: true,
             firstName: true,
             lastName: true,
+            avatarUrl: true,
+            avatarStorageKey: true,
             department: { select: { name: true } },
-            user: { select: { email: true } },
+            user: { select: { email: true, avatarUrl: true, avatarStorageKey: true } },
           },
         },
         _count: {
@@ -153,7 +156,7 @@ class AssetService {
     }
 
     return {
-      assets,
+      assets: assets.map((asset) => ({ ...asset, assignedTo: presentEmployeeImage(asset.assignedTo) })),
       metrics: {
         totalAssets: allOrgAssets.length,
         assignedCount,
@@ -398,7 +401,7 @@ class AssetService {
     const employees = employeeCodes.length
       ? await prisma.employee.findMany({
           where: { organizationId, employeeCode: { in: employeeCodes } },
-          select: { id: true, employeeCode: true, status: true },
+          select: { id: true, employeeCode: true, firstName: true, lastName: true, status: true },
         })
       : [];
     const employeeByCode = new Map(employees.map((employee) => [employee.employeeCode.toUpperCase(), employee]));

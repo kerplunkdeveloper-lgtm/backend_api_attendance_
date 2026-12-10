@@ -225,6 +225,7 @@ model Organization {
   webhookDeliveries    WebhookDelivery[]
   ssoLoginCodes        SsoLoginCode[]
   lateComingLopRules   LateComingLopRule[]
+  shortHoursPolicies   ShortHoursPolicy[]
   companyPolicies      CompanyPolicy[]
   dayOffWorkRequests   DayOffWorkRequest[]
   shootRequests        ShootRequest[]
@@ -451,6 +452,26 @@ model LateComingLopRule {
 
   @@unique([organizationId, lateDays])
   @@index([organizationId, isActive])
+}
+
+// Pay for days worked below the shift target, by tier, within an effective date range.
+// tiers: [{ minMinutes, payPercent }] - worked at least minMinutes earns payPercent of the day.
+model ShortHoursPolicy {
+  id             String    @id @default(uuid())
+  organizationId String
+  name           String
+  effectiveFrom  DateTime  @db.Date
+  effectiveTo    DateTime? @db.Date
+  tiers          Json
+  isActive       Boolean   @default(true)
+  remarks        String?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, isActive, effectiveFrom])
 }
 
 // Company policy documents are separate from AttendancePolicy: this is the

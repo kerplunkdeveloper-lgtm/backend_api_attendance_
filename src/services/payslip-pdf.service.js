@@ -1,5 +1,5 @@
 const PDFDocument = require("pdfkit");
-const { drawStatementPage, STATEMENT_TEMPLATE_KEY } = require("./payslip-statement-pdf");
+const { drawStatementPage, isStatementTemplate } = require("./payslip-statement-pdf");
 
 const formatInr = (value) => {
   const n = Number(value || 0);
@@ -105,7 +105,7 @@ async function generatePayslipPdf(details) {
       signatureBuf = await fetchLogo(details.template.signatureImageUrl);
     }
 
-    const useStatementLayout = details.template?.templateKey === STATEMENT_TEMPLATE_KEY;
+    const useStatementLayout = isStatementTemplate(details.template?.templateKey);
 
     // Pages 1 of the default layouts. Wrapped so a template can swap in its own first page.
     const drawStandardPage = () => {
