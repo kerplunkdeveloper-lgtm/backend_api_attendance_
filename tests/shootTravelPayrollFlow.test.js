@@ -47,6 +47,7 @@ const employee = {
 };
 
 let settlement = null;
+let payrollAttendances = [];
 const branch = { id: branchId, name: "Chennai Test Destination", travelHours: 4 };
 const db = mockPrisma({
   employee: { findFirst: async () => employee, findMany: async () => [employee] },
@@ -63,7 +64,7 @@ const db = mockPrisma({
   travelAllowanceRequest: { findFirst: async () => null, findMany: async () => [] },
   attendance: {
     findFirst: async () => ({ id: "attendance-test", checkIn: new Date("2026-11-15T03:30:00.000Z"), checkOut: new Date("2026-11-15T12:30:00.000Z"), workingMinutes: 540, overtimeMinutes: 0 }),
-    findMany: async () => [],
+    findMany: async () => payrollAttendances,
   },
   leaveRequest: { findMany: async () => [] },
   holiday: { findMany: async () => [] },
@@ -138,5 +139,30 @@ describe("shoot travel settlement to payroll", () => {
     assert.deepEqual(run.payslips[0].travelAllowanceBreakdown, payroll.approvedTravelAllowances);
     assert.equal(settlement.payrollStatus, "PROCESSED");
     assert.equal(settlement.travelAllowancePayslipId, run.payslips[0].id);
+    settlement = null;
+  });
+
+  it("pays regular overtime only while the policy switch is enabled", async () => {
+    payrollAttendances = [{
+      date: new Date("2026-11-05T00:00:00.000Z"),
+      status: "PRESENT",
+      checkIn: new Date("2026-11-05T03:30:00.000Z"),
+      checkOut: new Date("2026-11-05T13:30:00.000Z"),
+      workingMinutes: 540,
+      overtimeMinutes: 60,
+    }];
+
+    const enabledPayroll = await payrollService.calculateEmployeePayroll(organizationId, employeeId, 11, 2026, {
+      policy: { ...policy, otCashPayoutEnabled: true }, lateComingRules: [], todayDate: payrollContext.todayDate,
+    });
+    const disabledPayroll = await payrollService.calculateEmployeePayroll(organizationId, employeeId, 11, 2026, {
+      policy: { ...policy, otCashPayoutEnabled: false }, lateComingRules: [], todayDate: payrollContext.todayDate,
+    });
+
+    assert.equal(enabledPayroll.attendanceSummary.overtimeMinutes, 60);
+    assert.ok(enabledPayroll.salaryBreakdown.overtimePay > 0);
+    assert.equal(disabledPayroll.attendanceSummary.overtimeMinutes, 0);
+    assert.equal(disabledPayroll.salaryBreakdown.overtimePay, 0);
+    payrollAttendances = [];
   });
 });

@@ -273,11 +273,12 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     // When a pause deduction is enabled, remove the pause-over-allowance part
     // from generic short-hours deduction. Otherwise the same minutes would be
     // charged once as short hours and again as break/lunch deduction.
-    // The policy is captured at punch-in for new attendance rows. Never use
-    // today's policy for legacy rows, otherwise turning the setting on today
-    // would retroactively deduct yesterday or last month's attendance.
-    const breakDeductionEnabledForDay = attendance?.breakDeductionEnabledSnapshot === true;
-    const lunchDeductionEnabledForDay = attendance?.lunchDeductionEnabledSnapshot === true;
+    // The saved organization policy is the source of truth when payroll is
+    // calculated. This lets an administrator enable or disable extra-pause
+    // deductions in policy and have that selection apply to completed sessions
+    // in the payroll cycle being previewed. Open sessions remain ineligible.
+    const breakDeductionEnabledForDay = pausePolicy.breakDeductionEnabled === true;
+    const lunchDeductionEnabledForDay = pausePolicy.lunchDeductionEnabled === true;
     const pauseMinutesHandledSeparately = pauseClosed
       ? (breakDeductionEnabledForDay ? Math.max(0, Number(attendance?.breakMinutes || 0) - Number(allowedBreakMinutes || 0)) : 0)
         + (lunchDeductionEnabledForDay ? Math.max(0, Number(attendance?.lunchMinutes || 0) - Number(allowedLunchMinutes || 0)) : 0)
