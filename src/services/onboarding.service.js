@@ -17,6 +17,7 @@ const { generateOfferLetterPdf } = require("./offer-letter-pdf.service");
 const employeeDocumentService = require("./employee-document.service");
 const announcementService = require("./announcement.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
+const emailDeliveryError = require("../utils/emailDeliveryError");
 
 const withoutCandidateAvatarKey = (candidate) => {
   if (!candidate) return candidate;
@@ -308,6 +309,50 @@ class OnboardingService {
     };
   }
 
+  async resendJoinerInvite(organizationId, candidateId) {
+    let candidate = await prisma.onboardingCandidate.findFirst({
+      where: { id: candidateId, organizationId },
+      include: { organization: { select: { name: true, logoUrl: true } } },
+    });
+    if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
+    if (candidate.revokedAt) throw Object.assign(new Error("This onboarding invitation has been revoked"), { statusCode: 403 });
+    if (CLOSED_PORTAL_STATUSES.has(candidate.status)) {
+      throw Object.assign(new Error("This onboarding invitation is no longer active"), { statusCode: 409 });
+    }
+
+    const expiresAt = candidate.expiresAt || (candidate.createdAt
+      ? new Date(new Date(candidate.createdAt).getTime() + PORTAL_TTL_MS)
+      : null);
+    if (!expiresAt || expiresAt.getTime() < Date.now()) {
+      candidate = await prisma.onboardingCandidate.update({
+        where: { id: candidate.id },
+        data: {
+          token: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + PORTAL_TTL_MS),
+        },
+        include: { organization: { select: { name: true, logoUrl: true } } },
+      });
+    }
+
+    const onboardingUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
+    const emailDelivery = await emailService.sendOnboardingInviteEmail(
+      candidate.email,
+      `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
+      {
+        designation: candidate.designation,
+        expectedJoinDate: candidate.expectedJoinDate,
+        onboardingUrl,
+        companyName: candidate.organization?.name,
+        companyLogoUrl: candidate.organization?.logoUrl,
+      },
+    ).catch((error) => ({ success: false, error: error.message }));
+
+    if (!emailDelivery?.success) {
+      throw emailDeliveryError(emailDelivery, "Onboarding invitation email could not be sent.");
+    }
+    return { candidateId: candidate.id, email: candidate.email, onboardingUrl, emailDelivery };
+  }
+
   /**
    * 2. Public Candidate Portal: Retrieve candidate information by token
    */
@@ -321,7 +366,7 @@ class OnboardingService {
     const candidate = await prisma.onboardingCandidate.findUnique({
       where: { token },
       include: {
-        organization: { select: { id: true, name: true } },
+        organization: { select: { id: true, name: true, logoUrl: true, logoStorageKey: true } },
         branch: { select: { id: true, name: true, address: true } },
         department: { select: { id: true, name: true } },
         documents: {
@@ -352,6 +397,18 @@ class OnboardingService {
     const live = assertPortalCandidate(candidate, { allowClosedReadOnly: true });
     return {
       ...withoutCandidateAvatarKey(live),
+      avatarUrl: live.avatarStorageKey
+        ? await getDownloadUrl(live.avatarStorageKey, 300, live.organizationId)
+        : live.avatarUrl || null,
+      organization: live.organization
+        ? {
+            id: live.organization.id,
+            name: live.organization.name,
+            logoUrl: live.organization.logoStorageKey
+              ? await getDownloadUrl(live.organization.logoStorageKey, 300, live.organizationId)
+              : live.organization.logoUrl || null,
+          }
+        : null,
       documents: await Promise.all((live.documents || []).map(async (doc) => ({
         ...doc,
         fileUrl: doc.storageKey ? await getDownloadUrl(doc.storageKey, 300, live.organizationId) : signedDeliveryUrl(doc.fileUrl, {
@@ -360,6 +417,35 @@ class OnboardingService {
         }),
       }))),
     };
+  }
+
+  /** Candidate: Upload or replace the profile photo before submitting the profile. */
+  async uploadCandidateAvatar(token, file) {
+    const candidate = await prisma.onboardingCandidate.findUnique({ where: { token } });
+    assertPortalCandidate(candidate);
+    if (candidate.status !== "INVITED") {
+      const error = new Error("Profile photos can only be changed before submitting your profile.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!file?.buffer) {
+      const error = new Error("Choose a photo before uploading.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const uploadedAvatar = await require("./avatar.service").uploadAvatarFile({
+      file,
+      user: { organizationId: candidate.organizationId },
+    });
+    await prisma.onboardingCandidate.update({
+      where: { id: candidate.id },
+      data: {
+        avatarUrl: typeof uploadedAvatar === "string" ? uploadedAvatar : null,
+        avatarStorageKey: uploadedAvatar && typeof uploadedAvatar === "object" ? uploadedAvatar.key : null,
+      },
+    });
+    return this.getCandidateByToken(token);
   }
 
   /**
@@ -999,20 +1085,27 @@ class OnboardingService {
   }
 
   async rescheduleJoining(organizationId, candidateId, actorId, joiningData = {}) {
-    const candidate = await prisma.onboardingCandidate.findFirst({ where: { id: candidateId, organizationId } });
+    const candidate = await prisma.onboardingCandidate.findFirst({
+      where: { id: candidateId, organizationId },
+      include: { organization: { select: { name: true, logoUrl: true } } },
+    });
     if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
     if (!["OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED"].includes(candidate.status)) {
       throw Object.assign(new Error("Only an accepted offer can be rescheduled"), { statusCode: 400 });
     }
     const newDate = parseJoiningDate(joiningData.joiningDate || joiningData.expectedJoinDate);
     if (!newDate) throw joiningDateError();
+    const todayUtc = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+    if (newDate < todayUtc) {
+      throw Object.assign(new Error("The new joining date cannot be in the past"), { statusCode: 400 });
+    }
     if (!String(joiningData.reason || "").trim()) {
       throw Object.assign(new Error("A reason is required when rescheduling the joining date"), { statusCode: 400 });
     }
     const offerLetterData = candidate.offerLetterData && typeof candidate.offerLetterData === "object"
       ? { ...candidate.offerLetterData, expectedJoinDate: newDate.toISOString().split("T")[0] }
       : candidate.offerLetterData;
-    return prisma.onboardingCandidate.update({
+    const updated = await prisma.onboardingCandidate.update({
       where: { id: candidate.id },
       data: {
         status: "JOINING_RESCHEDULED",
@@ -1027,6 +1120,23 @@ class OnboardingService {
       },
       include: { branch: { select: { id: true, name: true } }, department: { select: { id: true, name: true } } },
     });
+
+    // Tell the candidate about the new date. Delivery is best-effort: a mail outage must not undo the change.
+    if (candidate.email) {
+      Promise.resolve(emailService.sendJoiningRescheduledEmail(
+        candidate.email,
+        `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
+        {
+          designation: candidate.designation,
+          newDate,
+          previousDate: candidate.expectedJoinDate,
+          onboardingUrl: candidate.token ? `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}` : undefined,
+          companyName: candidate.organization?.name,
+          companyLogoUrl: candidate.organization?.logoUrl,
+        },
+      )).catch((error) => console.warn("[OnboardingReschedule] Email failed:", error?.message));
+    }
+    return updated;
   }
 
   async markNoShow(organizationId, candidateId, actorId, noShowData = {}) {
@@ -1294,7 +1404,7 @@ class OnboardingService {
 
     const offerUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
     const candidateName = `${candidate.firstName} ${candidate.lastName || ""}`.trim();
-    const offerMessage = {
+      const offerMessage = {
       designation: offerLetterData.designation,
       department: offerLetterData.department,
       expectedJoinDate: offerLetterData.expectedJoinDate,
@@ -1305,22 +1415,14 @@ class OnboardingService {
       companyLogoUrl: candidate.organization?.logoUrl,
       // Keep retries for the same offer version from dispatching duplicate mail
       // when the provider accepted it but the API response was lost upstream.
-      idempotencyKey: `onboarding-offer/${candidate.id}/${offerLetterData.referenceNo}`,
+      idempotencyKey: isResend
+        ? (sendData.idempotencyKey || crypto.randomUUID())
+        : `onboarding-offer/${candidate.id}/${offerLetterData.referenceNo}`,
     };
     const emailDelivery = await emailService.sendOfferLetterEmail(candidate.email, candidateName, offerMessage)
       .catch((error) => ({ success: false, error: error.message || String(error) }));
     if (!emailDelivery?.success) {
-      const rateLimited = Number(emailDelivery?.statusCode) === 429;
-      const error = new Error(rateLimited
-        ? "Email provider rate limit reached. Please retry after the indicated delay."
-        : emailDelivery?.error || emailDelivery?.message || "Offer email could not be delivered. Check email configuration and try again.");
-      error.statusCode = rateLimited ? 429 : 502;
-      if (rateLimited) {
-        error.code = "EMAIL_PROVIDER_RATE_LIMITED";
-        const retryAfter = Number(emailDelivery?.retryAfter);
-        if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = Math.ceil(retryAfter);
-      }
-      throw error;
+      throw emailDeliveryError(emailDelivery, "Offer email could not be delivered. Check email configuration and try again.");
     }
 
     const updated = await prisma.onboardingCandidate.update({

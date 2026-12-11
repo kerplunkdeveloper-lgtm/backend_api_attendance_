@@ -23,6 +23,13 @@ router.put(
   onboardingController.updateCandidateProfile,
 );
 
+router.post(
+  "/portal/:token/avatar",
+  imageUploader().single("avatar"),
+  handleUploadErrors,
+  onboardingController.uploadCandidateAvatar,
+);
+
 // Candidate uploads mandatory onboarding document
 router.post(
   "/portal/:token/documents",
@@ -54,6 +61,12 @@ router.post(
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   imageUploader().single("avatar"),
   onboardingController.createJoiner,
+);
+
+router.post(
+  "/:id/resend-invite",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  onboardingController.resendJoinerInvite,
 );
 
 // HR / Admin: View single candidate complete dossier
@@ -96,10 +109,10 @@ router.post(
   onboardingController.adminApproveAndActivate,
 );
 
-// Admin confirms the candidate actually joined and activates the employee account.
+// Admin or HR confirms the candidate actually joined and activates the employee account.
 router.post(
   "/:id/mark-joined",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   onboardingController.markJoined,
 );
 

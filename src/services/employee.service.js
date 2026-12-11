@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const emailDeliveryError = require("../utils/emailDeliveryError");
 const {
   validateIdentityFields,
   validateNewEmployeeProfile,
@@ -1120,7 +1121,9 @@ const inviteEmployee = async (organizationId, invitedByUserId, data, actorRole =
 
   return {
     success: true,
-    message: `Invitation processed for ${cleanEmail}. Login credentials dispatched.`,
+    message: emailDelivery?.success
+      ? `Employee account created and credentials accepted by the email provider for ${cleanEmail}.`
+      : `Employee account created, but credentials were not emailed to ${cleanEmail}.`,
     employee,
     emailDelivery,
   };
@@ -1140,17 +1143,6 @@ const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId)
   const passwordHash = await bcrypt.hash(tempPassword, await bcrypt.genSalt(10));
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: employee.user.id }, data: { passwordHash, mustChangePassword: true } });
-    if (tx.refreshToken?.deleteMany) await tx.refreshToken.deleteMany({ where: { userId: employee.user.id } });
-    const existingInvite = await tx.employeeInvite.findFirst({ where: { organizationId, userId: employee.user.id } });
-    if (existingInvite) {
-      await tx.employeeInvite.update({ where: { id: existingInvite.id }, data: { tempPassword: passwordHash, status: "ACCEPTED", invitedBy: invitedByUserId, expiresAt } });
-    } else {
-      await tx.employeeInvite.create({ data: { organizationId, email: employee.user.email, firstName: employee.firstName, lastName: employee.lastName, role: employee.user.role, tempPassword: passwordHash, employeeId: employee.id, userId: employee.user.id, status: "ACCEPTED", invitedBy: invitedByUserId, expiresAt } });
-    }
-  });
-
   let emailDelivery = null;
   try {
     emailDelivery = await emailService.sendEmployeeWelcomeEmail(
@@ -1163,12 +1155,27 @@ const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId)
         loginUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
         role: employee.user.role,
         employeeCode: employee.employeeCode,
+        idempotencyKey: `employee-credential-resend/${employee.id}/${require("crypto").randomUUID()}`,
       },
     );
   } catch (error) {
     console.warn("[ResendInvite] Welcome email failed:", error.message);
   }
-  return { success: true, message: `Credentials resent to ${employee.user.email}.`, employee: { id: employee.id, email: employee.user.email }, emailDelivery };
+  if (!emailDelivery?.success) {
+    throw emailDeliveryError(emailDelivery, "Credentials could not be emailed. The current password was left unchanged.");
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: employee.user.id }, data: { passwordHash, mustChangePassword: true } });
+    if (tx.refreshToken?.deleteMany) await tx.refreshToken.deleteMany({ where: { userId: employee.user.id } });
+    const existingInvite = await tx.employeeInvite.findFirst({ where: { organizationId, userId: employee.user.id } });
+    if (existingInvite) {
+      await tx.employeeInvite.update({ where: { id: existingInvite.id }, data: { tempPassword: passwordHash, status: "ACCEPTED", invitedBy: invitedByUserId, expiresAt } });
+    } else {
+      await tx.employeeInvite.create({ data: { organizationId, email: employee.user.email, firstName: employee.firstName, lastName: employee.lastName, role: employee.user.role, tempPassword: passwordHash, employeeId: employee.id, userId: employee.user.id, status: "ACCEPTED", invitedBy: invitedByUserId, expiresAt } });
+    }
+  });
+  return { success: true, message: `Credentials accepted by the email provider for ${employee.user.email}.`, employee: { id: employee.id, email: employee.user.email }, emailDelivery };
 };
 
 const getMyEmployee = async (organizationId, userId) => {
