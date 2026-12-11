@@ -579,7 +579,7 @@ class EmailService {
    * 6. Employee Welcome Email — sent when admin invites an employee by email.
    * Contains their auto-generated login credentials.
    */
-  async sendEmployeeWelcomeEmail(to, firstName, { organizationName, tempPassword, loginUrl, role, employeeCode, companyLogoUrl }) {
+  async sendEmployeeWelcomeEmail(to, firstName, { organizationName, tempPassword, loginUrl, role, employeeCode, companyLogoUrl, idempotencyKey }) {
     const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     firstName = esc(firstName);
     const rawOrganizationName = organizationName;
@@ -627,6 +627,7 @@ class EmailService {
       to,
       subject: `[Clocked] Your login credentials for ${rawOrganizationName}`,
       html,
+      idempotencyKey,
     });
   }
 

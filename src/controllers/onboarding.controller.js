@@ -17,10 +17,23 @@ class OnboardingController {
       );
       res.status(201).json({
         success: true,
-        message:
-          "New joiner created and invitation link generated successfully",
+        message: result.inviteDelivery?.success
+          ? "New joiner created and invitation email accepted by the email provider."
+          : "New joiner created, but the invitation email was not sent.",
         data: result,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resendJoinerInvite(req, res, next) {
+    try {
+      const result = await onboardingService.resendJoinerInvite(
+        req.user.organizationId,
+        req.params.id,
+      );
+      res.status(200).json({ success: true, message: "Invitation email accepted by the email provider.", data: result });
     } catch (err) {
       next(err);
     }

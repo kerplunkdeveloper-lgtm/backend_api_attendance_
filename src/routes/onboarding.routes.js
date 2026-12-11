@@ -56,6 +56,12 @@ router.post(
   onboardingController.createJoiner,
 );
 
+router.post(
+  "/:id/resend-invite",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  onboardingController.resendJoinerInvite,
+);
+
 // HR / Admin: View single candidate complete dossier
 router.get(
   "/:id",

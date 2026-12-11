@@ -17,6 +17,7 @@ const { generateOfferLetterPdf } = require("./offer-letter-pdf.service");
 const employeeDocumentService = require("./employee-document.service");
 const announcementService = require("./announcement.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
+const emailDeliveryError = require("../utils/emailDeliveryError");
 
 const withoutCandidateAvatarKey = (candidate) => {
   if (!candidate) return candidate;
@@ -306,6 +307,50 @@ class OnboardingService {
       onboardingUrl,
       inviteDelivery,
     };
+  }
+
+  async resendJoinerInvite(organizationId, candidateId) {
+    let candidate = await prisma.onboardingCandidate.findFirst({
+      where: { id: candidateId, organizationId },
+      include: { organization: { select: { name: true, logoUrl: true } } },
+    });
+    if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
+    if (candidate.revokedAt) throw Object.assign(new Error("This onboarding invitation has been revoked"), { statusCode: 403 });
+    if (CLOSED_PORTAL_STATUSES.has(candidate.status)) {
+      throw Object.assign(new Error("This onboarding invitation is no longer active"), { statusCode: 409 });
+    }
+
+    const expiresAt = candidate.expiresAt || (candidate.createdAt
+      ? new Date(new Date(candidate.createdAt).getTime() + PORTAL_TTL_MS)
+      : null);
+    if (!expiresAt || expiresAt.getTime() < Date.now()) {
+      candidate = await prisma.onboardingCandidate.update({
+        where: { id: candidate.id },
+        data: {
+          token: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + PORTAL_TTL_MS),
+        },
+        include: { organization: { select: { name: true, logoUrl: true } } },
+      });
+    }
+
+    const onboardingUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
+    const emailDelivery = await emailService.sendOnboardingInviteEmail(
+      candidate.email,
+      `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
+      {
+        designation: candidate.designation,
+        expectedJoinDate: candidate.expectedJoinDate,
+        onboardingUrl,
+        companyName: candidate.organization?.name,
+        companyLogoUrl: candidate.organization?.logoUrl,
+      },
+    ).catch((error) => ({ success: false, error: error.message }));
+
+    if (!emailDelivery?.success) {
+      throw emailDeliveryError(emailDelivery, "Onboarding invitation email could not be sent.");
+    }
+    return { candidateId: candidate.id, email: candidate.email, onboardingUrl, emailDelivery };
   }
 
   /**
@@ -1294,7 +1339,7 @@ class OnboardingService {
 
     const offerUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
     const candidateName = `${candidate.firstName} ${candidate.lastName || ""}`.trim();
-    const offerMessage = {
+      const offerMessage = {
       designation: offerLetterData.designation,
       department: offerLetterData.department,
       expectedJoinDate: offerLetterData.expectedJoinDate,
@@ -1305,22 +1350,14 @@ class OnboardingService {
       companyLogoUrl: candidate.organization?.logoUrl,
       // Keep retries for the same offer version from dispatching duplicate mail
       // when the provider accepted it but the API response was lost upstream.
-      idempotencyKey: `onboarding-offer/${candidate.id}/${offerLetterData.referenceNo}`,
+      idempotencyKey: isResend
+        ? (sendData.idempotencyKey || crypto.randomUUID())
+        : `onboarding-offer/${candidate.id}/${offerLetterData.referenceNo}`,
     };
     const emailDelivery = await emailService.sendOfferLetterEmail(candidate.email, candidateName, offerMessage)
       .catch((error) => ({ success: false, error: error.message || String(error) }));
     if (!emailDelivery?.success) {
-      const rateLimited = Number(emailDelivery?.statusCode) === 429;
-      const error = new Error(rateLimited
-        ? "Email provider rate limit reached. Please retry after the indicated delay."
-        : emailDelivery?.error || emailDelivery?.message || "Offer email could not be delivered. Check email configuration and try again.");
-      error.statusCode = rateLimited ? 429 : 502;
-      if (rateLimited) {
-        error.code = "EMAIL_PROVIDER_RATE_LIMITED";
-        const retryAfter = Number(emailDelivery?.retryAfter);
-        if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = Math.ceil(retryAfter);
-      }
-      throw error;
+      throw emailDeliveryError(emailDelivery, "Offer email could not be delivered. Check email configuration and try again.");
     }
 
     const updated = await prisma.onboardingCandidate.update({
