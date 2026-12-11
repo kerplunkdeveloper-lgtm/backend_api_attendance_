@@ -254,6 +254,7 @@ app.use("/payroll", payrollRoutes);
 // works for both proxy modes.
 app.use("/jobs", asyncJobRoutes);
 app.use("/reports", reportRoutes);
+app.use("/analytics", analyticsRoutes);
 app.use("/notifications", notificationRoutes);
 app.use("/devices", deviceRoutes);
 app.use("/audit-logs", auditRoutes);
