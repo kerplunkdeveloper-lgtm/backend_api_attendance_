@@ -1,4 +1,4 @@
-const { describe, it, beforeEach } = require("node:test");
+const { describe, it, beforeEach, afterEach, mock } = require("node:test");
 const assert = require("node:assert/strict");
 const { mockPrisma, stubSideEffects } = require("./helpers/mockPrisma");
 
@@ -26,7 +26,13 @@ mockPrisma({
 const overtime = require("../src/services/overtime.service");
 
 describe("overtime request by date", () => {
-  beforeEach(() => { attendanceLookups = []; shiftForRequest = null; createdRequest = null; regularCheckOut = new Date(); });
+  // The service rejects a planned window that has already ended in the organization's timezone, so the
+  // outcome would otherwise depend on the hour the suite runs. Pin the clock to mid-morning in Los Angeles.
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 5, 15, 17, 0, 0) });
+    attendanceLookups = []; shiftForRequest = null; createdRequest = null; regularCheckOut = new Date();
+  });
+  afterEach(() => mock.timers.reset());
 
   it("keeps a date-only request on the selected calendar date", async () => {
     const result = await overtime.requestOvertime("org-1", "user-1", { date: "2026-10-31", hours: 1, reason: "Release support" });

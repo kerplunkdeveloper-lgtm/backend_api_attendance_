@@ -12,10 +12,8 @@ const createBranch = async (organizationId, data) => {
     throw new Error("Branch name is required");
   }
 
-  const addressOnlyTravelDestination = data.travelDestination === true && (latitude == null || latitude === "") && (longitude == null || longitude === "");
-  const coordinates = addressOnlyTravelDestination
-    ? { latitude: null, longitude: null }
-    : parseCoordinates(latitude, longitude);
+  // Branches always need a real map location. Places employees merely travel to are Travel Locations.
+  const coordinates = parseCoordinates(latitude, longitude);
   const radius = parseRadius(radiusMeters);
 
   return prisma.$transaction(async (tx) => {

@@ -226,6 +226,7 @@ model Organization {
   ssoLoginCodes        SsoLoginCode[]
   lateComingLopRules   LateComingLopRule[]
   shortHoursPolicies   ShortHoursPolicy[]
+  travelLocations      TravelLocation[]
   companyPolicies      CompanyPolicy[]
   dayOffWorkRequests   DayOffWorkRequest[]
   shootRequests        ShootRequest[]
@@ -685,7 +686,8 @@ model ShootSettlement {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   shootRequest ShootRequest @relation(fields: [shootRequestId], references: [id])
-  travelBranch Branch? @relation("ShootSettlementTravelBranch", fields: [travelBranchId], references: [id], onDelete: SetNull)
+  // Legacy field name: travelBranchId / travelBranch point at a TravelLocation.
+  travelBranch TravelLocation? @relation("ShootSettlementTravelLocation", fields: [travelBranchId], references: [id], onDelete: SetNull)
   travelAllowancePayslip Payslip? @relation("ShootTravelAllowancePayslip", fields: [travelAllowancePayslipId], references: [id], onDelete: SetNull)
 
   @@unique([employeeId, shootRequestId])
@@ -716,6 +718,8 @@ model Branch {
   latitude       Decimal? @db.Decimal(10, 7)
   longitude      Decimal? @db.Decimal(10, 7)
   radiusMeters   Int      @default(200)
+  // Deprecated: travel destinations now live in TravelLocation and never appear as branches.
+  // Kept so the migration stays non-destructive; nothing reads or writes these any more.
   travelHours    Decimal? @db.Decimal(5, 2)
   isTravelDestination Boolean @default(true)
   createdAt      DateTime @default(now())
@@ -726,11 +730,28 @@ model Branch {
   attendances          Attendance[]
   holidays             Holiday[]
   companyLeaves        CompanyLeave[]
-  travelAllowanceRequests TravelAllowanceRequest[]
-  shootTravelSettlements ShootSettlement[] @relation("ShootSettlementTravelBranch")
   onboardingCandidates OnboardingCandidate[]
 
   @@index([organizationId])
+}
+
+// Places employees travel to for shoots/trips (Chennai, Salem...). Deliberately separate from Branch:
+// a travel location has no geofence, no employees, no map pin and does not count toward the plan's branch limit.
+model TravelLocation {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  address        String?
+  travelHours    Decimal? @db.Decimal(5, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization            Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  travelAllowanceRequests TravelAllowanceRequest[]
+  shootSettlements        ShootSettlement[]        @relation("ShootSettlementTravelLocation")
+
+  @@index([organizationId, isActive])
 }
 
 model Department {
@@ -1480,7 +1501,8 @@ model TravelAllowanceRequest {
 
   organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee                 @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  branch       Branch                   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  // Legacy field name: branchId / branch now point at a TravelLocation (API contracts keep the old names).
+  branch       TravelLocation           @relation(fields: [branchId], references: [id], onDelete: Restrict)
   payslip      Payslip?                 @relation(fields: [payslipId], references: [id], onDelete: SetNull)
   history      TravelAllowanceReview[]
 

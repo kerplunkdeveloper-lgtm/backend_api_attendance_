@@ -51,7 +51,7 @@ let payrollAttendances = [];
 const branch = { id: branchId, name: "Chennai Test Destination", travelHours: 4 };
 const db = mockPrisma({
   employee: { findFirst: async () => employee, findMany: async () => [employee] },
-  branch: { findFirst: async () => branch },
+  travelLocation: { findFirst: async () => branch },
   shootRequest: { findFirst: async () => ({ id: shootRequestId, date: shootDate }) },
   shootSettlement: {
     findUnique: async () => settlement ? { id: settlement.id, status: settlement.status } : null,
