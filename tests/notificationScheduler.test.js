@@ -325,8 +325,10 @@ describe("sendMorningCheckInReminders (batched)", () => {
   });
 
   it("skips the database entirely when no employee is inside the reminder window", async () => {
-    // Shift starts 12 hours from now in every timezone — never inside the ±1h window.
-    const farShift = { name: "Night", startTime: "23:59", workingDays: "0,1,2,3,4,5,6" };
+    // Shift starts 12 hours from now (IST, the fixture organization's zone) — never inside the ±1h window.
+    // A fixed "23:59" fell inside the window whenever the suite ran between ~22:59 and ~00:59 IST.
+    const farStart = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(Date.now() + 12 * 3600 * 1000));
+    const farShift = { name: "Night", startTime: farStart, workingDays: "0,1,2,3,4,5,6" };
     db.employees = [employee({ id: "far", userId: "u-9", shift: farShift })];
 
     const result = await notificationService.sendMorningCheckInReminders(null, true);
