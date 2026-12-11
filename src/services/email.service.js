@@ -489,6 +489,23 @@ class EmailService {
     });
   }
 
+  /** Tells a candidate their joining date was changed by HR. */
+  async sendJoiningRescheduledEmail(to, candidateName, { designation, newDate, previousDate, onboardingUrl, companyName, companyLogoUrl } = {}) {
+    const safeName = escapeHtml(candidateName || "there");
+    const safeDesignation = escapeHtml(designation || "your new role");
+    const fmt = (value) => (value ? new Date(value).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : null);
+    const newLabel = fmt(newDate) || "a new date";
+    const previousLabel = fmt(previousDate);
+    const contentHtml = `
+      <p class="text">Hello <strong>${safeName}</strong>,</p>
+      <p class="text">Your joining date for <strong>${safeDesignation}</strong> has been rescheduled to <strong>${escapeHtml(newLabel)}</strong>.</p>
+      <div class="info-card">${previousLabel ? `<div class="info-row"><span class="info-label">Earlier date:</span><span class="info-value">${escapeHtml(previousLabel)}</span></div>` : ""}<div class="info-row"><span class="info-label">New joining date:</span><span class="info-value">${escapeHtml(newLabel)}</span></div></div>
+      <p class="text">If this date does not work for you, please contact your HR team.</p>
+    `;
+    const html = await this.buildHtmlTemplate({ title: "Your joining date has changed", badge: "Joining date updated", contentHtml, ctaText: "Open onboarding portal", ctaUrl: onboardingUrl, companyName, companyLogoUrl });
+    return this.sendEmail({ to, subject: `[Clocked] Your joining date is now ${newLabel}`, html });
+  }
+
   /** Candidate onboarding invitation with the secure portal link. */
   async sendJoiningReminderEmail(to, candidateName, { designation, joiningDate, daysUntilJoining, onboardingUrl, companyName, companyLogoUrl } = {}) {
     const safeName = escapeHtml(candidateName || "there");

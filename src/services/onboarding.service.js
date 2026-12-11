@@ -366,7 +366,7 @@ class OnboardingService {
     const candidate = await prisma.onboardingCandidate.findUnique({
       where: { token },
       include: {
-        organization: { select: { id: true, name: true } },
+        organization: { select: { id: true, name: true, logoUrl: true, logoStorageKey: true } },
         branch: { select: { id: true, name: true, address: true } },
         department: { select: { id: true, name: true } },
         documents: {
@@ -397,6 +397,18 @@ class OnboardingService {
     const live = assertPortalCandidate(candidate, { allowClosedReadOnly: true });
     return {
       ...withoutCandidateAvatarKey(live),
+      avatarUrl: live.avatarStorageKey
+        ? await getDownloadUrl(live.avatarStorageKey, 300, live.organizationId)
+        : live.avatarUrl || null,
+      organization: live.organization
+        ? {
+            id: live.organization.id,
+            name: live.organization.name,
+            logoUrl: live.organization.logoStorageKey
+              ? await getDownloadUrl(live.organization.logoStorageKey, 300, live.organizationId)
+              : live.organization.logoUrl || null,
+          }
+        : null,
       documents: await Promise.all((live.documents || []).map(async (doc) => ({
         ...doc,
         fileUrl: doc.storageKey ? await getDownloadUrl(doc.storageKey, 300, live.organizationId) : signedDeliveryUrl(doc.fileUrl, {
@@ -405,6 +417,35 @@ class OnboardingService {
         }),
       }))),
     };
+  }
+
+  /** Candidate: Upload or replace the profile photo before submitting the profile. */
+  async uploadCandidateAvatar(token, file) {
+    const candidate = await prisma.onboardingCandidate.findUnique({ where: { token } });
+    assertPortalCandidate(candidate);
+    if (candidate.status !== "INVITED") {
+      const error = new Error("Profile photos can only be changed before submitting your profile.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!file?.buffer) {
+      const error = new Error("Choose a photo before uploading.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const uploadedAvatar = await require("./avatar.service").uploadAvatarFile({
+      file,
+      user: { organizationId: candidate.organizationId },
+    });
+    await prisma.onboardingCandidate.update({
+      where: { id: candidate.id },
+      data: {
+        avatarUrl: typeof uploadedAvatar === "string" ? uploadedAvatar : null,
+        avatarStorageKey: uploadedAvatar && typeof uploadedAvatar === "object" ? uploadedAvatar.key : null,
+      },
+    });
+    return this.getCandidateByToken(token);
   }
 
   /**
@@ -1044,20 +1085,27 @@ class OnboardingService {
   }
 
   async rescheduleJoining(organizationId, candidateId, actorId, joiningData = {}) {
-    const candidate = await prisma.onboardingCandidate.findFirst({ where: { id: candidateId, organizationId } });
+    const candidate = await prisma.onboardingCandidate.findFirst({
+      where: { id: candidateId, organizationId },
+      include: { organization: { select: { name: true, logoUrl: true } } },
+    });
     if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
     if (!["OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED"].includes(candidate.status)) {
       throw Object.assign(new Error("Only an accepted offer can be rescheduled"), { statusCode: 400 });
     }
     const newDate = parseJoiningDate(joiningData.joiningDate || joiningData.expectedJoinDate);
     if (!newDate) throw joiningDateError();
+    const todayUtc = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+    if (newDate < todayUtc) {
+      throw Object.assign(new Error("The new joining date cannot be in the past"), { statusCode: 400 });
+    }
     if (!String(joiningData.reason || "").trim()) {
       throw Object.assign(new Error("A reason is required when rescheduling the joining date"), { statusCode: 400 });
     }
     const offerLetterData = candidate.offerLetterData && typeof candidate.offerLetterData === "object"
       ? { ...candidate.offerLetterData, expectedJoinDate: newDate.toISOString().split("T")[0] }
       : candidate.offerLetterData;
-    return prisma.onboardingCandidate.update({
+    const updated = await prisma.onboardingCandidate.update({
       where: { id: candidate.id },
       data: {
         status: "JOINING_RESCHEDULED",
@@ -1072,6 +1120,23 @@ class OnboardingService {
       },
       include: { branch: { select: { id: true, name: true } }, department: { select: { id: true, name: true } } },
     });
+
+    // Tell the candidate about the new date. Delivery is best-effort: a mail outage must not undo the change.
+    if (candidate.email) {
+      Promise.resolve(emailService.sendJoiningRescheduledEmail(
+        candidate.email,
+        `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
+        {
+          designation: candidate.designation,
+          newDate,
+          previousDate: candidate.expectedJoinDate,
+          onboardingUrl: candidate.token ? `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}` : undefined,
+          companyName: candidate.organization?.name,
+          companyLogoUrl: candidate.organization?.logoUrl,
+        },
+      )).catch((error) => console.warn("[OnboardingReschedule] Email failed:", error?.message));
+    }
+    return updated;
   }
 
   async markNoShow(organizationId, candidateId, actorId, noShowData = {}) {

@@ -75,6 +75,23 @@ class OnboardingController {
     }
   }
 
+  /** POST /api/onboarding/portal/:token/avatar - Candidate profile photo upload */
+  async uploadCandidateAvatar(req, res, next) {
+    try {
+      const candidate = await onboardingService.uploadCandidateAvatar(
+        req.params.token,
+        req.file,
+      );
+      res.status(200).json({
+        success: true,
+        message: "Profile photo uploaded successfully",
+        data: candidate,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   /**
    * POST /api/onboarding/portal/:token/documents - Public candidate document upload
    */
@@ -221,13 +238,20 @@ class OnboardingController {
 
   async markJoined(req, res, next) {
     try {
+      const isAdmin = ["SUPER_ADMIN", "COMPANY_ADMIN"].includes(req.user.role);
+      // HR confirms the joining; only an admin may choose the new account's role, password or employee code.
+      const input = isAdmin
+        ? { ...(req.body || {}) }
+        : { adminNotes: req.body?.adminNotes };
       const result = await onboardingService.adminApproveAndActivate(
         req.user.organizationId,
         req.params.id,
         req.user.id,
-        { ...(req.body || {}), actorRole: req.user.role, actualJoiningDate: req.body?.actualJoiningDate },
+        { ...input, actorRole: req.user.role, actualJoiningDate: req.body?.actualJoiningDate },
       );
-      res.status(200).json({ success: true, message: "Candidate marked as joined and employee account activated", data: result });
+      // The temporary password is emailed to the new employee; only an admin gets it back in the response.
+      const data = isAdmin || !result ? result : { ...result, temporaryPassword: undefined };
+      res.status(200).json({ success: true, message: "Candidate marked as joined and employee account activated", data });
     } catch (err) { next(err); }
   }
 
