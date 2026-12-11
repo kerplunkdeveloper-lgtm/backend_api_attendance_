@@ -15,6 +15,15 @@ const { releaseDeletedEmployeeEmail } = require("../utils/releaseDeletedAccountE
 const { assertStorageAvailable, addStorageObject } = require("./storage-quota.service");
 const { generateOfferLetterPdf } = require("./offer-letter-pdf.service");
 const employeeDocumentService = require("./employee-document.service");
+const announcementService = require("./announcement.service");
+const { presentEmployeeImage } = require("../utils/privateMediaUrls");
+
+const withoutCandidateAvatarKey = (candidate) => {
+  if (!candidate) return candidate;
+  const safeCandidate = { ...candidate };
+  delete safeCandidate.avatarStorageKey;
+  return safeCandidate;
+};
 
 // The onboarding database enum predates the employee-document enum. Accept the
 // names used by the current portal and persist the values supported by
@@ -151,6 +160,7 @@ class OnboardingService {
       joiningDate,
       proposedSalary: proposedSalaryRaw,
       offeredSalary,
+      avatarFile,
     } = data;
     const expectedJoinDate = expectedJoinDateRaw || joiningDate;
     const proposedSalary = proposedSalaryRaw ?? offeredSalary;
@@ -250,6 +260,13 @@ class OnboardingService {
 
     const token = crypto.randomUUID();
 
+    const uploadedAvatar = avatarFile
+      ? await require("./avatar.service").uploadAvatarFile({
+          file: avatarFile,
+          user: { organizationId },
+        })
+      : null;
+
     const candidate = await prisma.onboardingCandidate.create({
       data: {
         organizationId,
@@ -258,6 +275,8 @@ class OnboardingService {
         lastName: lastName ? lastName.trim() : null,
         email: cleanEmail,
         phone: cleanPhone,
+        avatarUrl: typeof uploadedAvatar === "string" ? uploadedAvatar : null,
+        avatarStorageKey: uploadedAvatar && typeof uploadedAvatar === "object" ? uploadedAvatar.key : null,
         designation: designation.trim(),
         departmentId: departmentId || null,
         branchId: branchId || null,
@@ -283,7 +302,7 @@ class OnboardingService {
     ).catch((error) => ({ success: false, error: error.message }));
 
     return {
-      candidate,
+      candidate: withoutCandidateAvatarKey(candidate),
       onboardingUrl,
       inviteDelivery,
     };
@@ -332,7 +351,7 @@ class OnboardingService {
     // assertion used by profile, upload, and offer-response endpoints.
     const live = assertPortalCandidate(candidate, { allowClosedReadOnly: true });
     return {
-      ...live,
+      ...withoutCandidateAvatarKey(live),
       documents: await Promise.all((live.documents || []).map(async (doc) => ({
         ...doc,
         fileUrl: doc.storageKey ? await getDownloadUrl(doc.storageKey, 300, live.organizationId) : signedDeliveryUrl(doc.fileUrl, {
@@ -595,7 +614,7 @@ class OnboardingService {
       ];
     }
 
-    return await prisma.onboardingCandidate.findMany({
+    const candidates = await prisma.onboardingCandidate.findMany({
       take: 500, // safety cap: a person's own history can grow for years
       where,
       orderBy: { createdAt: "desc" },
@@ -611,6 +630,7 @@ class OnboardingService {
         },
       },
     });
+    return candidates.map(withoutCandidateAvatarKey);
   }
 
   /**
@@ -635,7 +655,7 @@ class OnboardingService {
 
     // Aadhaar, PAN and bank files are stored privately, so their raw URL is refused. Hand out signed ones.
     return {
-      ...candidate,
+      ...withoutCandidateAvatarKey(candidate),
       documents: await Promise.all((candidate.documents || []).map(async (doc) => ({ ...doc, fileUrl: doc.storageKey ? await getDownloadUrl(doc.storageKey, 300, candidate.organizationId) : signedDeliveryUrl(doc.fileUrl) }))),
     };
   }
@@ -823,8 +843,20 @@ class OnboardingService {
           isActive: true,
           // Converted from a vetted onboarding candidate, not self-registered.
           emailVerifiedAt: new Date(),
+          avatarUrl: candidate.avatarUrl,
+          avatarStorageKey: candidate.avatarStorageKey,
         },
       });
+
+      if (existingUser && (candidate.avatarUrl || candidate.avatarStorageKey)) {
+        await tx.user.update({
+          where: { id: existingUser.id },
+          data: {
+            avatarUrl: candidate.avatarUrl,
+            avatarStorageKey: candidate.avatarStorageKey,
+          },
+        });
+      }
 
       const candidateAvatar = resolveAvatarUrl({
         firstName: candidate.firstName,
@@ -841,7 +873,8 @@ class OnboardingService {
           firstName: candidate.firstName,
           lastName: candidate.lastName,
           phone: candidate.phone,
-          avatarUrl: candidateAvatar,
+          avatarUrl: candidate.avatarUrl || candidateAvatar,
+          avatarStorageKey: candidate.avatarStorageKey || null,
           status: "ACTIVE",
           branchId: candidate.branchId,
           departmentId: candidate.departmentId,
@@ -865,6 +898,16 @@ class OnboardingService {
           address: candidate.currentAddress || candidate.permanentAddress || candidate.address || null,
         },
       });
+
+      if (existingUser?.employee && (candidate.avatarUrl || candidate.avatarStorageKey)) {
+        await tx.employee.update({
+          where: { id: existingUser.employee.id },
+          data: {
+            avatarUrl: candidate.avatarUrl,
+            avatarStorageKey: candidate.avatarStorageKey,
+          },
+        });
+      }
 
       // 3. Create initial Salary Structure
       if (!existingUser?.employee?.salaryStructure) {
@@ -911,6 +954,12 @@ class OnboardingService {
       };
     });
 
+    await announcementService.createNewJoiner(
+      organizationId,
+      result.employee,
+      adminUserId,
+    );
+
     if (candidate.offerLetterData && result.employee?.id) {
       await this.storeOfferLetterOnEmployee(organizationId, result.employee.id, candidate.offerLetterData, candidate.organization)
         .catch((error) => console.warn("[OnboardingActivate] Offer letter profile storage failed:", error.message));
@@ -932,7 +981,21 @@ class OnboardingService {
         .catch((e) => console.warn("[OnboardingActivate] Welcome email failed:", e.message));
     }
 
-    return result;
+    return {
+      ...result,
+      user: (() => {
+        const safeUser = { ...result.user };
+        delete safeUser.avatarStorageKey;
+        return {
+          ...safeUser,
+          avatarUrl: result.employee?.avatarStorageKey
+            ? `/api/employees/${encodeURIComponent(String(result.employee.id))}/avatar-file`
+            : result.user.avatarUrl,
+        };
+      })(),
+      employee: presentEmployeeImage(result.employee),
+      candidate: withoutCandidateAvatarKey(result.candidate),
+    };
   }
 
   async rescheduleJoining(organizationId, candidateId, actorId, joiningData = {}) {
@@ -1240,11 +1303,24 @@ class OnboardingService {
       offerLetterData,
       companyName: candidate.organization?.name,
       companyLogoUrl: candidate.organization?.logoUrl,
+      // Keep retries for the same offer version from dispatching duplicate mail
+      // when the provider accepted it but the API response was lost upstream.
+      idempotencyKey: `onboarding-offer/${candidate.id}/${offerLetterData.referenceNo}`,
     };
     const emailDelivery = await emailService.sendOfferLetterEmail(candidate.email, candidateName, offerMessage)
       .catch((error) => ({ success: false, error: error.message || String(error) }));
     if (!emailDelivery?.success) {
-      throw Object.assign(new Error(emailDelivery?.error || emailDelivery?.message || "Offer email could not be delivered. Check email configuration and try again."), { statusCode: 502 });
+      const rateLimited = Number(emailDelivery?.statusCode) === 429;
+      const error = new Error(rateLimited
+        ? "Email provider rate limit reached. Please retry after the indicated delay."
+        : emailDelivery?.error || emailDelivery?.message || "Offer email could not be delivered. Check email configuration and try again.");
+      error.statusCode = rateLimited ? 429 : 502;
+      if (rateLimited) {
+        error.code = "EMAIL_PROVIDER_RATE_LIMITED";
+        const retryAfter = Number(emailDelivery?.retryAfter);
+        if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = Math.ceil(retryAfter);
+      }
+      throw error;
     }
 
     const updated = await prisma.onboardingCandidate.update({

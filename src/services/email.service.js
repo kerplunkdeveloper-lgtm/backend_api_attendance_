@@ -114,7 +114,7 @@ class EmailService {
   /**
    * Generic sender — Resend transactional API live, simulation fallback outside production.
    */
-  async sendEmail({ to, subject, html, text, attachments = [] }) {
+  async sendEmail({ to, subject, html, text, attachments = [], idempotencyKey }) {
     if (!to) {
       console.warn("[EmailService] No recipient address provided. Skipping.");
       return { success: false, message: "Recipient required" };
@@ -123,13 +123,20 @@ class EmailService {
     // 1. Resend is the preferred transactional provider.
     if (this.resendService && this.resendService.isReady()) {
       try {
-        const result = await this.resendService.sendEmail({ to, subject, html, text, attachments });
+        const result = await this.resendService.sendEmail({ to, subject, html, text, attachments, idempotencyKey });
         if (result.success) {
           console.log(`[EmailService:RESEND_LIVE] Sent email to ${to} via Resend API (ID: ${result.id})`);
           return { success: true, live: true, provider: "RESEND", ...result };
         }
         console.warn(`[EmailService:RESEND_FAIL] Resend dispatch failed for ${to}: ${result.error}.`);
-        return { success: false, error: result.error, provider: "RESEND" };
+        return {
+          success: false,
+          error: result.error,
+          provider: "RESEND",
+          code: result.code,
+          statusCode: result.statusCode,
+          retryAfter: result.retryAfter,
+        };
       } catch (err) {
         console.warn(`[EmailService:RESEND_ERROR] Resend exception: ${err.message}.`);
         return { success: false, error: err.message, provider: "RESEND" };
@@ -396,7 +403,7 @@ class EmailService {
   /**
    * 4. Candidate Offer Letter Notification Email
    */
-  async sendOfferLetterEmail(to, candidateName, { designation, department, expectedJoinDate, salary, offerUrl, companyName, companyLogoUrl, offerLetterData }) {
+  async sendOfferLetterEmail(to, candidateName, { designation, department, expectedJoinDate, salary, offerUrl, companyName, companyLogoUrl, offerLetterData, idempotencyKey }) {
     candidateName = escapeHtml(candidateName);
     department = escapeHtml(department);
     const rawDesignation = designation;
@@ -474,6 +481,7 @@ class EmailService {
       to,
       subject: `[Clocked] Job Offer: ${rawDesignation} at Clocked`,
       html,
+      idempotencyKey,
       attachments: [{
         content: pdf.toString("base64"),
         name: `Offer_Letter_${String(candidateName).replace(/[^a-z0-9]+/gi, "_")}.pdf`,
