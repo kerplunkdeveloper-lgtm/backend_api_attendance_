@@ -7,9 +7,11 @@ const handle = (action) => async (req, res) => {
   } catch (error) {
     const status = error.statusCode || 500;
     if (status >= 500) console.error("[company-requests]", error);
+    // 503 is only ever thrown deliberately with a user-safe message (storage unavailable).
+    const exposeMessage = status < 500 || status === 503;
     return res.status(status).json({
       success: false,
-      message: status >= 500 ? "Something went wrong. Please try again." : error.message,
+      message: exposeMessage ? error.message : "Something went wrong. Please try again.",
     });
   }
 };

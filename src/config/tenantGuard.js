@@ -23,7 +23,7 @@ const TENANT_MODELS = new Set([
   "ChatMessage", "BiometricDevice", "BiometricCredential", "LoanAdvance", "LoanRepayment",
   "AppraisalCycle", "AppraisalReview", "OrgApiKey", "WebhookEndpoint",
   "WebhookDelivery", "Announcement", "CompanyPolicy",
-  "TravelAllowanceRequest",
+  "TravelAllowanceRequest", "TravelLocation",
 ]);
 
 const FILTER_OPERATIONS = new Set([

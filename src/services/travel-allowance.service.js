@@ -18,7 +18,6 @@ const dateOnly = (value) => {
   return parsed.toISOString().slice(0, 10) === match[0] ? parsed : null;
 };
 const round2 = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
-const defaultTravelHours = (name) => ({ chennai: 4, salem: 5, namakkal: 6, yercaud: 6, coimbatore: 8 })[String(name || "").trim().toLowerCase()] ?? null;
 
 const shiftHours = (shift) => {
   let minutes = number(shift?.totalWorkingMinutes);
@@ -40,72 +39,104 @@ const shiftHours = (shift) => {
 };
 
 const includeRequest = {
-  branch: { select: { id: true, name: true, address: true, latitude: true, longitude: true, travelHours: true } },
+  branch: { select: { id: true, name: true, address: true, travelHours: true } }, // a TravelLocation (legacy field name)
   history: { orderBy: { createdAt: "asc" } },
 };
 
 class TravelAllowanceService {
   async locations(organizationId) {
     const policy = await policyService.getPolicy(organizationId);
-    let locations;
-    try {
-      locations = await prisma.branch.findMany({
-        where: { organizationId, isTravelDestination: true },
-        select: { id: true, name: true, address: true, latitude: true, longitude: true, travelHours: true },
-        orderBy: { name: "asc" },
-      });
-    } catch (error) {
-      if (error?.code !== "P2022") throw error;
-      locations = (await prisma.branch.findMany({
-        where: { organizationId },
-        select: { id: true, name: true, address: true, latitude: true, longitude: true },
-        orderBy: { name: "asc" },
-      })).map((branch) => ({ ...branch, travelHours: defaultTravelHours(branch.name) }));
-    }
+    const locations = await prisma.travelLocation.findMany({
+      where: { organizationId, isActive: true },
+      select: { id: true, name: true, address: true, travelHours: true },
+      orderBy: { name: "asc" },
+    });
     return { enabled: policy.travelAllowanceEnabled, multiplier: policy.travelAllowanceMultiplier, locations };
+  }
+
+  _parseHours(value, { required = false } = {}) {
+    if (value === null || value === undefined || value === "") {
+      if (required) throw fail("Enter the travel hours for this location.");
+      return null;
+    }
+    const hours = Number(value);
+    if (!Number.isFinite(hours) || hours < 0 || hours > 24) throw fail("Travel hours must be between 0 and 24.");
+    return round2(hours);
+  }
+
+  async _assertNameFree(organizationId, name, exceptId = null) {
+    const clash = await prisma.travelLocation.findFirst({
+      where: { organizationId, isActive: true, name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+      select: { id: true },
+    });
+    if (clash) throw fail(`A travel location named "${name}" already exists.`, 409);
+  }
+
+  /** Travel locations are their own records: creating one never creates a branch, geofence or map pin. */
+  async createLocation(organizationId, body = {}) {
+    const name = clean(body.name, 120);
+    if (!name) throw fail("Enter the location name.");
+    const address = clean(body.address, 300) || null;
+    const travelHours = this._parseHours(body.travelHours);
+    await this._assertNameFree(organizationId, name);
+    await prisma.travelLocation.create({ data: { organizationId, name, address, travelHours } });
+    return this.locations(organizationId);
+  }
+
+  async updateLocation(organizationId, locationId, body = {}) {
+    const existing = await prisma.travelLocation.findFirst({ where: { id: locationId, organizationId, isActive: true }, select: { id: true } });
+    if (!existing) throw fail("Travel location was not found for this company.", 404);
+    const data = {};
+    if (body.name !== undefined) {
+      const name = clean(body.name, 120);
+      if (!name) throw fail("Enter the location name.");
+      await this._assertNameFree(organizationId, name, locationId);
+      data.name = name;
+    }
+    if (body.address !== undefined) data.address = clean(body.address, 300) || null;
+    if (body.travelHours !== undefined) data.travelHours = this._parseHours(body.travelHours);
+    if (Object.keys(data).length) await prisma.travelLocation.updateMany({ where: { id: locationId, organizationId }, data });
+    return this.locations(organizationId);
   }
 
   async saveLocations(organizationId, body = {}) {
     if (!Array.isArray(body.locations)) throw fail("Submit the location travel-hour settings.");
     const seen = new Set();
     const rows = body.locations.map((item) => {
-      const branchId = String(item?.branchId || "");
-      if (!branchId || seen.has(branchId)) throw fail("Each branch must be selected once.");
-      seen.add(branchId);
-      if (item.travelHours === null || item.travelHours === "") return { branchId, travelHours: null };
-      const travelHours = Number(item.travelHours);
-      if (!Number.isFinite(travelHours) || travelHours < 0 || travelHours > 24) {
-        throw fail("Travel hours must be between 0 and 24.");
-      }
-      return { branchId, travelHours: round2(travelHours) };
+      const locationId = String(item?.locationId || item?.branchId || "");
+      if (!locationId || seen.has(locationId)) throw fail("Each location must be selected once.");
+      seen.add(locationId);
+      return { locationId, travelHours: this._parseHours(item.travelHours) };
     });
-    const owned = await prisma.branch.findMany({
-      where: { organizationId, id: { in: rows.map((row) => row.branchId) } },
+    const owned = await prisma.travelLocation.findMany({
+      where: { organizationId, id: { in: rows.map((row) => row.locationId) } },
       select: { id: true },
     });
     if (owned.length !== rows.length) throw fail("One or more locations do not belong to this company.", 404);
-    try {
-      await prisma.$transaction(rows.map(({ branchId, travelHours }) => prisma.branch.updateMany({
-        where: { id: branchId, organizationId },
-        data: { travelHours, isTravelDestination: true },
-      })));
-    } catch (error) {
-      if (error?.code === "P2022") throw fail("Apply the latest database migrations before saving branch travel hours.", 503);
-      throw error;
+    await prisma.$transaction(rows.map(({ locationId, travelHours }) => prisma.travelLocation.updateMany({
+      where: { id: locationId, organizationId },
+      data: { travelHours },
+    })));
+    return this.locations(organizationId);
+  }
+
+  /** Deletes a location nobody has used; one with claim history is hidden instead so past records stay readable. */
+  async removeLocation(organizationId, locationId) {
+    const location = await prisma.travelLocation.findFirst({ where: { id: locationId, organizationId }, select: { id: true } });
+    if (!location) throw fail("Travel location was not found for this company.", 404);
+    const [claims, settlements] = await Promise.all([
+      prisma.travelAllowanceRequest.count({ where: { organizationId, branchId: locationId } }),
+      prisma.shootSettlement.count({ where: { organizationId, travelBranchId: locationId } }),
+    ]);
+    if (claims + settlements > 0) {
+      await prisma.travelLocation.updateMany({ where: { id: locationId, organizationId }, data: { isActive: false } });
+    } else {
+      await prisma.travelLocation.deleteMany({ where: { id: locationId, organizationId } });
     }
     return this.locations(organizationId);
   }
 
-  async removeLocation(organizationId, branchId) {
-    const result = await prisma.branch.updateMany({
-      where: { id: branchId, organizationId },
-      data: { isTravelDestination: false, travelHours: null },
-    });
-    if (!result.count) throw fail("Travel destination was not found for this company.", 404);
-    return this.locations(organizationId);
-  }
-
-  async _calculation(organizationId, employeeId, branchId, travelDate, hoursOverride) {
+  async _calculation(organizationId, employeeId, branchId, travelDate, hoursOverride, { allowInactive = false } = {}) {
     const [employee, branchResult, policy] = await Promise.all([
       prisma.employee.findFirst({
         where: { id: employeeId, organizationId, deletedAt: null },
@@ -117,15 +148,10 @@ class TravelAllowanceService {
           shift: { select: { totalWorkingMinutes: true, startTime: true, endTime: true, breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
         },
       }),
-      (async () => {
-        try {
-          return { ...(await prisma.branch.findFirst({ where: { id: branchId, organizationId, isTravelDestination: true }, select: { id: true, name: true, travelHours: true } })), schemaSupportsTravelHours: true };
-        } catch (error) {
-          if (error?.code !== "P2022") throw error;
-          const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId }, select: { id: true, name: true } });
-          return branch ? { ...branch, travelHours: defaultTravelHours(branch.name), schemaSupportsTravelHours: false } : null;
-        }
-      })(),
+      prisma.travelLocation.findFirst({
+        where: { id: branchId, organizationId, ...(allowInactive ? {} : { isActive: true }) },
+        select: { id: true, name: true, travelHours: true },
+      }),
       policyService.getPolicy(organizationId),
     ]);
     const branch = branchResult;
@@ -247,7 +273,7 @@ class TravelAllowanceService {
     if (new Date(request.travelDate).toISOString().slice(0, 10) > todayKey) {
       throw fail("Complete the travel after the selected travel date.", 422);
     }
-    const result = await this._calculation(organizationId, employee.id, request.branchId, request.travelDate, request.travelHours);
+    const result = await this._calculation(organizationId, employee.id, request.branchId, request.travelDate, request.travelHours, { allowInactive: true });
     const updated = await prisma.$transaction(async (tx) => {
       const completed = await tx.travelAllowanceRequest.update({
         where: { id: request.id },

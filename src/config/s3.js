@@ -70,6 +70,7 @@ async function uploadBuffer(
     "onboarding",
     "branding",
     "payslip-assets",
+    "company-requests",
   ]);
 
   if (

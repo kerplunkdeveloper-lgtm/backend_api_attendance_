@@ -228,6 +228,15 @@ async function storeReferenceImage(organizationId, file) {
   assertSniffedType(file); // real image bytes, not just a claimed type
   await assertStorageAvailable(organizationId, size);
 
+  // A storage failure must reach the user as a clear, retryable message (not a bare 500),
+  // and must never stop them from raising the request without a photo.
+  const storageFailure = (error) => {
+    console.error("[company-requests] reference photo upload failed:", error?.message || error);
+    return error?.statusCode && error.statusCode < 500
+      ? error
+      : fail("The photo could not be uploaded right now. Try again, or submit the request without a photo.", 503);
+  };
+
   const useS3 = String(process.env.STORAGE_PROVIDER || "").toLowerCase() === "s3";
   let stored = null;
   if (useS3) {
@@ -235,12 +244,16 @@ async function storeReferenceImage(organizationId, file) {
       const result = await uploadS3Buffer(file.buffer, { organizationId, folder: "company-requests", contentType: file.mimetype });
       stored = { provider: "s3", key: result.key, url: null };
     } catch (error) {
-      if (error?.code !== "S3_CREDENTIALS_MISSING") throw error;
+      if (error?.code !== "S3_CREDENTIALS_MISSING") throw storageFailure(error);
     }
   }
   if (!stored) {
-    const result = await uploadCloudinaryBuffer(file.buffer, { folder: `workpulse/${organizationId}/company-requests`, resource_type: "image" });
-    stored = { provider: "cloudinary", key: result.public_id, url: result.secure_url || result.url };
+    try {
+      const result = await uploadCloudinaryBuffer(file.buffer, { folder: `workpulse/${organizationId}/company-requests`, resource_type: "image" });
+      stored = { provider: "cloudinary", key: result.public_id, url: result.secure_url || result.url };
+    } catch (error) {
+      throw storageFailure(error);
+    }
   }
   await addStorageObject({ organizationId, provider: stored.provider, storageKey: stored.key, bytes: size, mimeType: file.mimetype, purpose: "company-requests" });
   return stored;

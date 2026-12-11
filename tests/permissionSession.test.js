@@ -2,8 +2,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { mockPrisma } = require("./helpers/mockPrisma");
 
-const now = new Date();
-const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+// Permissions are scheduled on the India calendar day (see PERMISSION_TIMEZONE in the service). Building "today"
+// from the UTC date made these tests fail every day between 18:30 and 24:00 UTC, when the two dates differ.
+const indiaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+const today = new Date(`${indiaDay}T00:00:00.000Z`);
 let request;
 let updateData;
 

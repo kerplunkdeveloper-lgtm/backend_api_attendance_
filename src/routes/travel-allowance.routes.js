@@ -7,7 +7,9 @@ router.use(authenticate);
 
 router.get("/locations", controller.locations);
 router.put("/locations", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.saveLocations);
-router.delete("/locations/:branchId", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.removeLocation);
+router.post("/locations", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.createLocation);
+router.patch("/locations/:locationId", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.updateLocation);
+router.delete("/locations/:locationId", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.removeLocation);
 router.get("/preview", controller.preview);
 router.post("/", controller.create);
 router.get("/my", controller.mine);
