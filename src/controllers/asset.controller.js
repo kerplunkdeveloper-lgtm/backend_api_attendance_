@@ -41,6 +41,10 @@ class AssetController {
         condition: req.query.condition,
         assignedToId: req.query.assignedToId,
         search: req.query.search,
+        branchId: req.query.branchId,
+        departmentId: req.query.departmentId,
+        page: req.query.page,
+        limit: req.query.limit,
       };
 
       const result = await assetService.getAssets(

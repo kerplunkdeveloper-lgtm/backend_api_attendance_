@@ -1,7 +1,12 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { mockPrisma, stubSideEffects } = require("./helpers/mockPrisma");
-const futureLeaveDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// Next Tuesday-Thursday after today, so the request never lands on a weekend/week-off.
+const futureLeaveDate = (() => {
+  const day = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  while (![2, 3, 4].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1);
+  return day.toISOString().slice(0, 10);
+})();
 
 stubSideEffects();
 

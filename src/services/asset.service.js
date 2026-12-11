@@ -67,7 +67,11 @@ class AssetService {
    * 1. Get Assets List with Filters & Metrics
    */
   async getAssets(organizationId, filters = {}) {
-    const { category, status, condition, assignedToId, search } = filters;
+    const { category, status, condition, assignedToId, search, branchId, departmentId } = filters;
+    // Paging is opt-in: callers that send no page still receive every asset, as before.
+    const paged = filters.page !== undefined && filters.page !== null && filters.page !== "";
+    const limit = Math.min(100, Math.max(1, parseInt(filters.limit, 10) || 20));
+    const requestedPage = Math.max(1, parseInt(filters.page, 10) || 1);
     const where = { organizationId };
 
     if (category && category !== "ALL") {
@@ -85,6 +89,16 @@ class AssetService {
     if (assignedToId) {
       where.assignedToId = assignedToId;
     }
+
+    // An asset belongs to a branch/department either directly (self-submitted) or through its assignee.
+    const location = [];
+    if (branchId && branchId !== "ALL") {
+      location.push({ OR: [{ branchId }, { assignedTo: { branchId } }] });
+    }
+    if (departmentId && departmentId !== "ALL") {
+      location.push({ OR: [{ departmentId }, { assignedTo: { departmentId } }] });
+    }
+    if (location.length) where.AND = location;
 
     if (search) {
       where.OR = [
@@ -105,8 +119,12 @@ class AssetService {
       ];
     }
 
+    const total = paged ? await prisma.asset.count({ where }) : 0;
+    const totalPages = paged ? Math.max(1, Math.ceil(total / limit)) : 1;
+    const page = paged ? Math.min(requestedPage, totalPages) : 1;
     const assets = await prisma.asset.findMany({
       where,
+      ...(paged ? { skip: (page - 1) * limit, take: limit } : {}),
       include: {
         assignedTo: {
           select: {
@@ -127,7 +145,7 @@ class AssetService {
           },
         },
       },
-      orderBy: [{ updatedAt: "desc" }],
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
     });
 
     // Compute overview stats for the organization
@@ -157,6 +175,7 @@ class AssetService {
 
     return {
       assets: assets.map((asset) => ({ ...asset, assignedTo: presentEmployeeImage(asset.assignedTo) })),
+      pagination: paged ? { page, limit, total, totalPages } : { page: 1, limit: assets.length, total: assets.length, totalPages: 1 },
       metrics: {
         totalAssets: allOrgAssets.length,
         assignedCount,
