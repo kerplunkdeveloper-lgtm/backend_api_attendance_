@@ -426,7 +426,7 @@ class EmailService {
     const offerReference = escapeHtml(offer.referenceNo || "WP-OFFER");
     const monthlyCtc = offer.compensation?.grossMonthly || offer.salary || salary;
     const annualCtc = offer.compensation?.ctcAnnual || (Number(monthlyCtc || 0) * 12);
-    const probation = offer.terms?.probationMonths || 3;
+    const probation = offer.terms?.probationMonths ?? 3;
     const noticePeriod = offer.terms?.noticePeriodDays || 30;
     const workingHours = escapeHtml(offer.terms?.workingHours || "As per company policy");
 

@@ -94,6 +94,18 @@ describe("role assignment", () => {
     assert.equal(state.roleWritten, null);
   });
 
+  it("confirms a probationer as full-time without changing their system role", async () => {
+    const updated = await employeeService.updateEmployee(
+      "org-a",
+      "emp-a",
+      { status: "ACTIVE", employmentType: "FULL_TIME" },
+      { actorRole: "HR", actorUserId: "hr-1" },
+    );
+    assert.equal(updated.status, "ACTIVE");
+    assert.equal(updated.employmentType, "FULL_TIME");
+    assert.equal(updated.user.role, "EMPLOYEE");
+  });
+
   it("lets HR edit identity and bank details, with the same format checks as admins", async () => {
     const updated = await employeeService.updateEmployee(
       "org-a",

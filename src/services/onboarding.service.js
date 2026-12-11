@@ -867,8 +867,9 @@ class OnboardingService {
       : generateTempPassword();
     const passwordHash = await bcrypt.hash(tempPassword, 10);
     const assignedRole = resolveAssignableRole(role, actorRole);
+    // The new code continues this company's own sequence (its prefix and last number), after its joining date.
     const finalEmployeeCode =
-      employeeCode?.trim() || await getNextEmployeeCode(organizationId, prisma);
+      employeeCode?.trim() || await getNextEmployeeCode(organizationId, prisma, "EMPLOYEE", candidate.organization?.name, actualJoiningDate);
 
     // Prepare Offer Letter data compilation
     const offerLetterRef = `WP-OFF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -904,7 +905,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -951,39 +952,44 @@ class OnboardingService {
       });
 
       // 2. Create Employee, unless the offer acceptance already created it.
-      const newEmployee = existingUser?.employee || await tx.employee.create({
-        data: {
-          organizationId,
-          userId: newUser.id,
-          employeeCode: finalEmployeeCode,
-          firstName: candidate.firstName,
-          lastName: candidate.lastName,
-          phone: candidate.phone,
-          avatarUrl: candidate.avatarUrl || candidateAvatar,
-          avatarStorageKey: candidate.avatarStorageKey || null,
-          status: "ACTIVE",
-          branchId: candidate.branchId,
-          departmentId: candidate.departmentId,
-          shiftId: candidate.shiftId,
-          // Promote the fields the candidate already provided so they are not
-          // silently dropped after conversion.
-          designation: candidate.designation || null,
-          dateOfJoining: actualJoiningDate,
-          dateOfBirth: candidate.dateOfBirth || null,
-          gender: ["MALE", "FEMALE"].includes(String(candidate.gender || "").trim().toUpperCase())
-            ? String(candidate.gender).trim().toUpperCase()
-            : null,
-          workEmail: candidate.email || null,
-          panNumber: candidate.panNumber || null,
-          uanNumber: candidate.uanNumber || null,
-          bankName: candidate.bankName || null,
-          bankAccountNumber: candidate.accountNumber || candidate.bankAccountNumber || null,
-          bankIfsc: candidate.ifscCode || candidate.bankIfsc || null,
-          emergencyContactName: candidate.emergencyContactName || null,
-          emergencyContactPhone: candidate.emergencyContactPhone || null,
-          address: candidate.currentAddress || candidate.permanentAddress || candidate.address || null,
-        },
-      });
+      const newEmployee = existingUser?.employee
+        ? await tx.employee.update({
+          where: { id: existingUser.employee.id },
+          data: { status: "PROBATION", dateOfJoining: actualJoiningDate },
+        })
+        : await tx.employee.create({
+          data: {
+            organizationId,
+            userId: newUser.id,
+            employeeCode: finalEmployeeCode,
+            firstName: candidate.firstName,
+            lastName: candidate.lastName,
+            phone: candidate.phone,
+            avatarUrl: candidate.avatarUrl || candidateAvatar,
+            avatarStorageKey: candidate.avatarStorageKey || null,
+            status: "PROBATION",
+            branchId: candidate.branchId,
+            departmentId: candidate.departmentId,
+            shiftId: candidate.shiftId,
+            // Promote the fields the candidate already provided so they are not
+            // silently dropped after conversion.
+            designation: candidate.designation || null,
+            dateOfJoining: actualJoiningDate,
+            dateOfBirth: candidate.dateOfBirth || null,
+            gender: ["MALE", "FEMALE"].includes(String(candidate.gender || "").trim().toUpperCase())
+              ? String(candidate.gender).trim().toUpperCase()
+              : null,
+            workEmail: candidate.email || null,
+            panNumber: candidate.panNumber || null,
+            uanNumber: candidate.uanNumber || null,
+            bankName: candidate.bankName || null,
+            bankAccountNumber: candidate.accountNumber || candidate.bankAccountNumber || null,
+            bankIfsc: candidate.ifscCode || candidate.bankIfsc || null,
+            emergencyContactName: candidate.emergencyContactName || null,
+            emergencyContactPhone: candidate.emergencyContactPhone || null,
+            address: candidate.currentAddress || candidate.permanentAddress || candidate.address || null,
+          },
+        });
 
       if (existingUser?.employee && (candidate.avatarUrl || candidate.avatarStorageKey)) {
         await tx.employee.update({
@@ -1219,7 +1225,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -1309,7 +1315,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -1396,7 +1402,7 @@ class OnboardingService {
           hraMonthly: Math.round(salaryMonthly * 0.3),
           specialAllowanceMonthly: Math.round(salaryMonthly * 0.2),
         },
-        terms: candidate.offerLetterData?.terms || { probationMonths: 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
+        terms: candidate.offerLetterData?.terms || { probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
         template: offerTemplate,
         templateVersion: offerTemplate.version,
       };
