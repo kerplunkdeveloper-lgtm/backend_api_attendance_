@@ -8,10 +8,12 @@ class OnboardingController {
     try {
       const organizationId = req.user.organizationId;
       const hrUserId = req.user.id;
+      const data = { ...req.body };
+      if (req.file) data.avatarFile = req.file;
       const result = await onboardingService.createJoiner(
         organizationId,
         hrUserId,
-        req.body,
+        data,
       );
       res.status(201).json({
         success: true,

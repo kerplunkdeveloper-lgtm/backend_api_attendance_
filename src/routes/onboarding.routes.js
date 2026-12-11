@@ -5,7 +5,7 @@ const {
   authenticate,
   authorizeRoles,
 } = require("../middleware/auth.middleware");
-const { documentUploader, handleUploadErrors } = require("../middleware/upload.middleware");
+const { documentUploader, imageUploader, handleUploadErrors } = require("../middleware/upload.middleware");
 
 const portalUpload = documentUploader();
 
@@ -52,6 +52,7 @@ router.get(
 router.post(
   "/",
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  imageUploader().single("avatar"),
   onboardingController.createJoiner,
 );
 

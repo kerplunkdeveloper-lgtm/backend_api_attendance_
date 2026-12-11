@@ -31,6 +31,10 @@ function errorHandler(err, req, res, next) {
 
   const statusCode = statusOf(err);
   const route = req.route?.path ?? "-";
+  const retryAfter = Number(err?.retryAfter);
+  if (statusCode === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+    res.setHeader("Retry-After", String(Math.ceil(retryAfter)));
+  }
   if (statusCode >= 500) {
     logger.error("http.request_failed", { requestId: req.requestId, method: req.method, route, status: statusCode, error: err });
   } else {
