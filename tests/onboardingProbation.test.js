@@ -23,6 +23,8 @@ const candidate = {
   email: "ravi@example.test",
   phone: "+919876543210",
   expectedJoinDate: new Date("2026-02-28T00:00:00.000Z"),
+  // Activation refuses a candidate with no salary, so the fixture needs one.
+  proposedGrossMonthly: 50000,
   organization: { id: "org-1", name: "WorkPulse Test" },
   branch: { id: "branch-1", name: "Puducherry" },
   department: { id: "dept-1", name: "Engineering" },

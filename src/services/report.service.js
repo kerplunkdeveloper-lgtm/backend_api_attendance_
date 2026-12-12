@@ -1,6 +1,6 @@
 const prisma = require("../config/database");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
-const { getOrgDateOnly } = require("./attendance.service");
+const { getOrgDateOnly, getOrgTimezone } = require("./attendance.service");
 
 // Company and platform admins are account owners, not workforce members.
 // They must not appear in attendance logs, daily reports, or monthly reports.
@@ -221,6 +221,7 @@ class ReportService {
       error.statusCode = 400;
       throw error;
     }
+    const timezone = await getOrgTimezone(organizationId);
     const rows = await prisma.attendance.findMany({
       where: {
         organizationId,
@@ -229,9 +230,17 @@ class ReportService {
       },
       select: {
         employeeId: true,
+        date: true,
+        branchId: true,
         breakMinutes: true,
         lunchMinutes: true,
-        employee: { select: { firstName: true, lastName: true, employeeCode: true } },
+        events: {
+          where: { type: { in: ["BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END"] } },
+          select: { type: true, timestamp: true },
+          orderBy: { timestamp: "asc" },
+        },
+        branch: { select: { id: true, name: true } },
+        employee: { select: { firstName: true, lastName: true, employeeCode: true, branchId: true, branch: { select: { id: true, name: true } } } },
         shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
       },
     });
@@ -241,6 +250,28 @@ class ReportService {
       const extraBreak = over(row.breakMinutes, row.shift?.breakMinutes, row.shift?.breakIncluded);
       const extraLunch = over(row.lunchMinutes, row.shift?.lunchMinutes, row.shift?.lunchIncluded);
       if (!extraBreak && !extraLunch) continue;
+      const open = { BREAK: null, LUNCH: null };
+      const pauses = [];
+      for (const event of row.events || []) {
+        const kind = event.type.startsWith("BREAK_") ? "BREAK" : "LUNCH";
+        if (event.type.endsWith("_START")) {
+          open[kind] = event.timestamp;
+        } else if (open[kind]) {
+          const startTime = open[kind];
+          const endTime = event.timestamp;
+          pauses.push({
+            type: kind,
+            startTime,
+            endTime,
+            durationMinutes: Math.max(0, Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 60000)),
+          });
+          open[kind] = null;
+        }
+      }
+      for (const kind of ["BREAK", "LUNCH"]) {
+        if (open[kind]) pauses.push({ type: kind, startTime: open[kind], endTime: null, durationMinutes: null });
+      }
+      const attendanceBranch = row.branch || row.employee.branch;
       const item = byEmployee.get(row.employeeId) || {
         employeeId: row.employeeId,
         name: `${row.employee.firstName} ${row.employee.lastName || ""}`.trim(),
@@ -248,14 +279,27 @@ class ReportService {
         days: 0,
         extraBreakMinutes: 0,
         extraLunchMinutes: 0,
+        overDays: [],
       };
       item.days += 1;
       item.extraBreakMinutes += extraBreak;
       item.extraLunchMinutes += extraLunch;
+      item.overDays.push({
+        date: row.date.toISOString().slice(0, 10),
+        branchId: row.branchId || row.employee.branchId || attendanceBranch?.id || null,
+        branchName: attendanceBranch?.name || "No branch",
+        breakMinutes: row.breakMinutes || 0,
+        breakAllowanceMinutes: row.shift?.breakIncluded === false ? 0 : row.shift?.breakMinutes || 0,
+        extraBreakMinutes: extraBreak,
+        lunchMinutes: row.lunchMinutes || 0,
+        lunchAllowanceMinutes: row.shift?.lunchIncluded === false ? 0 : row.shift?.lunchMinutes || 0,
+        extraLunchMinutes: extraLunch,
+        pauses,
+      });
       byEmployee.set(row.employeeId, item);
     }
     const data = [...byEmployee.values()].sort((a, b) => (b.extraBreakMinutes + b.extraLunchMinutes) - (a.extraBreakMinutes + a.extraLunchMinutes));
-    return { success: true, month: m, year: y, data };
+    return { success: true, month: m, year: y, timezone, data };
   }
 
   async getMonthlyReport(organizationId, month, year) {
