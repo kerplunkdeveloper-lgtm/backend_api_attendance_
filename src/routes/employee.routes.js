@@ -137,13 +137,13 @@ const upload = documentUploader();
 // Invite employee by email — auto-creates account + sends credentials via email
 router.post(
   "/invite",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   employeeController.invite,
 );
 
 router.post(
   "/:id/resend-invite",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   employeeController.resendInvite,
 );
 

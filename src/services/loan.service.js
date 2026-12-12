@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain");
 const notificationService = require("./notification.service");
 const notificationDelivery = require("./notification-delivery.service");
+const { DEFAULT_TIMEZONE, getLocalMidnightInstant, getZonedParts } = require("../utils/datetime");
 
 function num(v) {
   const n = Number(v);
@@ -61,7 +62,34 @@ async function apply(organizationId, user, payload) {
   return request;
 }
 
-async function list(organizationId, user) {
+const STATUSES = ["PENDING", "APPROVED", "REJECTED", "CLOSED"];
+const TYPES = ["LOAN", "ADVANCE"];
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
+
+const EMPLOYEE_INCLUDE = {
+  employee: {
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      employeeCode: true,
+      branchId: true,
+      departmentId: true,
+      branch: { select: { id: true, name: true } },
+      department: { select: { id: true, name: true } },
+    },
+  },
+};
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
+
+/** Which loans this caller may see. Every list, summary and report goes through this one scope. */
+async function scopeWhere(organizationId, user) {
   const where = { organizationId };
   if (user.role === "EMPLOYEE") {
     const emp = await prisma.employee.findFirst({ where: { organizationId, userId: user.id } });
@@ -77,24 +105,292 @@ async function list(organizationId, user) {
   } else {
     Object.assign(where, visibleToReviewer(user.role));
   }
+  return where;
+}
+
+/** Unpaged list used by the approvals inbox and payroll screens. */
+async function list(organizationId, user) {
   return prisma.loanAdvance.findMany({
-    where,
-    include: {
-      employee: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          employeeCode: true,
-          branchId: true,
-          departmentId: true,
-          branch: { select: { id: true, name: true } },
-          department: { select: { id: true, name: true } },
-        },
-      },
-    },
+    where: await scopeWhere(organizationId, user),
+    include: EMPLOYEE_INCLUDE,
     orderBy: { createdAt: "desc" },
   });
+}
+
+async function organizationTimezone(organizationId) {
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { timezone: true } });
+  return org?.timezone || DEFAULT_TIMEZONE;
+}
+
+function intParam(value, name, min, max) {
+  if (value === undefined || value === null || value === "" || String(value).toUpperCase() === "ALL") return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) throw badRequest(`${name} must be a whole number from ${min} to ${max}`);
+  return n;
+}
+
+/** Calendar year or month as a [start, end) range of instants, in the organization's own timezone. */
+function periodRange(year, month, timeZone) {
+  const start = new Date(Date.UTC(year, (month || 1) - 1, 1));
+  const end = month ? new Date(Date.UTC(year, month, 1)) : new Date(Date.UTC(year + 1, 0, 1));
+  return { gte: getLocalMidnightInstant(start, timeZone), lt: getLocalMidnightInstant(end, timeZone) };
+}
+
+/**
+ * Turns query filters into Prisma conditions (to be ANDed with the caller's scope).
+ * `allowed` limits which filters a given endpoint honours.
+ */
+function buildFilters(query, timeZone, allowed = ["status", "type", "year", "month", "employeeId", "search"]) {
+  const and = [];
+  const can = (key) => allowed.includes(key);
+
+  const status = String(query.status || "").toUpperCase();
+  if (can("status") && status && status !== "ALL") {
+    if (!STATUSES.includes(status)) throw badRequest(`status must be one of ${STATUSES.join(", ")}`);
+    and.push({ status });
+  }
+
+  const type = String(query.type || "").toUpperCase();
+  if (can("type") && type && type !== "ALL") {
+    if (!TYPES.includes(type)) throw badRequest("type must be LOAN or ADVANCE");
+    and.push({ type });
+  }
+
+  if (can("year") || can("month")) {
+    const month = can("month") ? intParam(query.month, "month", 1, 12) : null;
+    let year = can("year") ? intParam(query.year, "year", 2000, 2100) : null;
+    if (month && !year) year = getZonedParts(new Date(), timeZone).year;
+    if (year) and.push({ createdAt: periodRange(year, month, timeZone) });
+  }
+
+  if (can("employeeId") && query.employeeId) and.push({ employeeId: String(query.employeeId) });
+
+  if (can("search")) {
+    // "Durai selvi" matches first + last name; each word may also match the employee code.
+    const words = String(query.search || "").trim().split(/\s+/).filter(Boolean).slice(0, 5);
+    for (const word of words) {
+      const contains = { contains: word.slice(0, 60), mode: "insensitive" };
+      and.push({ employee: { OR: [{ firstName: contains }, { lastName: contains }, { employeeCode: contains }] } });
+    }
+  }
+  return and;
+}
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function emptyTotals() {
+  return { requests: 0, pending: 0, rejected: 0, active: 0, closed: 0, taken: 0, repaid: 0, outstanding: 0, nextRecovery: 0 };
+}
+
+/** `taken` counts only approved/closed loans: pending and rejected requests never paid out. */
+function addToTotals(totals, row) {
+  const amount = Number(row.amount || 0);
+  const outstanding = Number(row.outstanding || 0);
+  totals.requests += 1;
+  if (row.status === "PENDING") totals.pending += 1;
+  else if (row.status === "REJECTED") totals.rejected += 1;
+  else if (row.status === "APPROVED" || row.status === "CLOSED") {
+    totals.taken += amount;
+    totals.repaid += Math.max(0, amount - outstanding);
+    if (row.status === "APPROVED") {
+      totals.active += 1;
+      totals.outstanding += outstanding;
+      totals.nextRecovery += Math.min(Number(row.monthlyRecovery || 0), outstanding);
+    } else {
+      totals.closed += 1;
+    }
+  }
+}
+
+function finalizeTotals(totals) {
+  return { ...totals, taken: round2(totals.taken), repaid: round2(totals.repaid), outstanding: round2(totals.outstanding), nextRecovery: round2(totals.nextRecovery) };
+}
+
+function sumRows(rows) {
+  const totals = emptyTotals();
+  for (const row of rows) addToTotals(totals, row);
+  return totals;
+}
+
+/** Only the columns the totals need, so a large history stays cheap to summarise. */
+function fetchAggregateRows(where, { withEmployee = false } = {}) {
+  return prisma.loanAdvance.findMany({
+    where,
+    select: {
+      employeeId: true,
+      status: true,
+      type: true,
+      amount: true,
+      outstanding: true,
+      monthlyRecovery: true,
+      createdAt: true,
+      ...(withEmployee
+        ? { employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true, department: { select: { id: true, name: true } } } } }
+        : {}),
+    },
+  });
+}
+
+/** Payroll recoveries from the repayment ledger, grouped by the payroll month they were deducted in. */
+async function recoveredByPeriod(organizationId, loanWhere, { employeeId } = {}) {
+  const groups = await prisma.loanRepayment.groupBy({
+    by: ["year", "month"],
+    where: { organizationId, ...(employeeId ? { employeeId } : {}), loan: { is: loanWhere } },
+    _sum: { amount: true },
+  });
+  return groups.map((g) => ({ year: g.year, month: g.month, amount: Number(g._sum?.amount || 0) }));
+}
+
+/** One page of requests, plus totals for everything the filters match (not just this page). */
+async function listPaged(organizationId, user, query = {}) {
+  const timeZone = await organizationTimezone(organizationId);
+  const scope = await scopeWhere(organizationId, user);
+  const where = { AND: [scope, ...buildFilters(query, timeZone)] };
+
+  const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(query.limit, 10) || DEFAULT_PAGE_SIZE));
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+
+  const [total, records, aggregateRows] = await Promise.all([
+    prisma.loanAdvance.count({ where }),
+    prisma.loanAdvance.findMany({
+      where,
+      include: EMPLOYEE_INCLUDE,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    fetchAggregateRows(where),
+  ]);
+
+  return {
+    records,
+    total,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+    summary: finalizeTotals(sumRows(aggregateRows)),
+  };
+}
+
+/**
+ * Yearly totals for every year with activity, and a month-by-month breakdown of one year.
+ * Requests and amounts are by the date requested; "recovered" is by the payroll month it was deducted.
+ */
+async function overview(organizationId, user, query = {}) {
+  const timeZone = await organizationTimezone(organizationId);
+  const currentYear = getZonedParts(new Date(), timeZone).year;
+  const selectedYear = intParam(query.year, "year", 2000, 2100) || currentYear;
+
+  const scope = await scopeWhere(organizationId, user);
+  const where = { AND: [scope, ...buildFilters(query, timeZone, ["type", "employeeId", "search"])] };
+
+  const [rows, recoveries] = await Promise.all([fetchAggregateRows(where), recoveredByPeriod(organizationId, where)]);
+
+  const yearTotals = new Map();
+  const monthTotals = new Map();
+  const yearEntry = (year) => {
+    if (!yearTotals.has(year)) yearTotals.set(year, { ...emptyTotals(), recovered: 0 });
+    return yearTotals.get(year);
+  };
+  for (let month = 1; month <= 12; month += 1) monthTotals.set(month, { ...emptyTotals(), recovered: 0 });
+
+  for (const row of rows) {
+    const { year, month } = getZonedParts(row.createdAt, timeZone);
+    addToTotals(yearEntry(year), row);
+    if (year === selectedYear) addToTotals(monthTotals.get(month), row);
+  }
+  for (const recovery of recoveries) {
+    yearEntry(recovery.year).recovered += recovery.amount;
+    if (recovery.year === selectedYear && monthTotals.has(recovery.month)) monthTotals.get(recovery.month).recovered += recovery.amount;
+  }
+  yearEntry(currentYear);
+  yearEntry(selectedYear);
+
+  const withRecovered = (totals) => ({ ...finalizeTotals(totals), recovered: round2(totals.recovered) });
+  return {
+    selectedYear,
+    years: [...yearTotals.entries()].sort((a, b) => b[0] - a[0]).map(([year, totals]) => ({ year, ...withRecovered(totals) })),
+    months: [...monthTotals.entries()].map(([month, totals]) => ({ month, ...withRecovered(totals) })),
+    totals: withRecovered({ ...sumRows(rows), recovered: recoveries.reduce((sum, r) => sum + r.amount, 0) }),
+  };
+}
+
+const fullName = (employee) => `${employee?.firstName || ""} ${employee?.lastName || ""}`.trim();
+
+/** One row per employee who has taken a loan or advance, with how much they took, repaid and still owe. */
+async function employeeReport(organizationId, user, query = {}) {
+  const timeZone = await organizationTimezone(organizationId);
+  const scope = await scopeWhere(organizationId, user);
+  const where = { AND: [scope, ...buildFilters(query, timeZone, ["type", "status", "year", "month", "search"])] };
+  const rows = await fetchAggregateRows(where, { withEmployee: true });
+
+  const byEmployee = new Map();
+  for (const row of rows) {
+    if (!byEmployee.has(row.employeeId)) {
+      byEmployee.set(row.employeeId, { employee: row.employee, totals: emptyTotals(), years: new Set(), lastRequestedAt: null });
+    }
+    const entry = byEmployee.get(row.employeeId);
+    addToTotals(entry.totals, row);
+    entry.years.add(getZonedParts(row.createdAt, timeZone).year);
+    if (!entry.lastRequestedAt || row.createdAt > entry.lastRequestedAt) entry.lastRequestedAt = row.createdAt;
+  }
+
+  const all = [...byEmployee.values()]
+    .map((entry) => ({
+      employee: {
+        id: entry.employee?.id,
+        name: fullName(entry.employee),
+        employeeCode: entry.employee?.employeeCode || null,
+        department: entry.employee?.department?.name || null,
+      },
+      ...finalizeTotals(entry.totals),
+      years: [...entry.years].sort((a, b) => b - a),
+      lastRequestedAt: entry.lastRequestedAt,
+    }))
+    .sort((a, b) => b.outstanding - a.outstanding || b.taken - a.taken || a.employee.name.localeCompare(b.employee.name));
+
+  const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(query.limit, 10) || DEFAULT_PAGE_SIZE));
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  return {
+    records: all.slice((page - 1) * limit, page * limit),
+    total: all.length,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(all.length / limit)),
+    summary: finalizeTotals(sumRows(rows)),
+  };
+}
+
+/** Everything one employee has taken, year by year. */
+async function employeeHistory(organizationId, user, employeeId) {
+  const timeZone = await organizationTimezone(organizationId);
+  const scope = await scopeWhere(organizationId, user);
+  const where = { AND: [scope, { employeeId: String(employeeId) }] };
+  const [rows, recoveries] = await Promise.all([
+    fetchAggregateRows(where, { withEmployee: true }),
+    recoveredByPeriod(organizationId, where, { employeeId: String(employeeId) }),
+  ]);
+  if (!rows.length) {
+    const err = new Error("No loans or advances found for this employee");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const years = new Map();
+  const yearEntry = (year) => {
+    if (!years.has(year)) years.set(year, { ...emptyTotals(), recovered: 0 });
+    return years.get(year);
+  };
+  for (const row of rows) addToTotals(yearEntry(getZonedParts(row.createdAt, timeZone).year), row);
+  for (const recovery of recoveries) yearEntry(recovery.year).recovered += recovery.amount;
+
+  const withRecovered = (totals) => ({ ...finalizeTotals(totals), recovered: round2(totals.recovered) });
+  const employee = rows[0].employee;
+  return {
+    employee: { id: employee?.id, name: fullName(employee), employeeCode: employee?.employeeCode || null, department: employee?.department?.name || null },
+    totals: withRecovered({ ...sumRows(rows), recovered: recoveries.reduce((sum, r) => sum + r.amount, 0) }),
+    years: [...years.entries()].sort((a, b) => b[0] - a[0]).map(([year, totals]) => ({ year, ...withRecovered(totals) })),
+  };
 }
 
 async function review(organizationId, id, payload, reviewerUserId, reviewerRole = "COMPANY_ADMIN") {
@@ -106,7 +402,8 @@ async function review(organizationId, id, payload, reviewerUserId, reviewerRole 
   }
   const existing = await prisma.loanAdvance.findFirst({
     where: { id, organizationId },
-    include: { employee: { select: { user: { select: { role: true } } } } },
+    // userId is needed below to tell the employee about the decision.
+    include: { employee: { select: { userId: true, user: { select: { role: true } } } } },
   });
   if (!existing) {
     const err = new Error("Loan / advance not found");
@@ -338,4 +635,14 @@ async function recoverForPayroll({ organizationId, employeeId, month, year, pays
   return { total, recoveries };
 }
 
-module.exports = { apply, list, review, outstandingForEmployee, recoverForPayroll };
+module.exports = {
+  apply,
+  list,
+  listPaged,
+  overview,
+  employeeReport,
+  employeeHistory,
+  review,
+  outstandingForEmployee,
+  recoverForPayroll,
+};

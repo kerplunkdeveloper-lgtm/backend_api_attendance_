@@ -144,7 +144,7 @@ const appendOfferDetailsPage = (document, offer, companyName) => {
     ["Department", offer.department || "General"],
     ["Work location", offer.branch || "Corporate Headquarters"],
     ["Joining date", dateText(offer.expectedJoinDate)],
-    ["Monthly CTC", money(offer.compensation?.grossMonthly || offer.salary)],
+    ["Gross monthly salary", money(offer.compensation?.grossMonthly || offer.salary)],
     ["Annual CTC", money(offer.compensation?.ctcAnnual || Number(offer.salary || 0) * 12)],
   ];
   rows.forEach(([label, value], index) => {
@@ -180,7 +180,7 @@ const interpolateTemplate = (text, offer, companyName) => String(text || "")
   .replaceAll("{{basicMonthly}}", money(offer.compensation?.basicMonthly))
   .replaceAll("{{hraMonthly}}", money(offer.compensation?.hraMonthly))
   .replaceAll("{{specialAllowanceMonthly}}", money(offer.compensation?.specialAllowanceMonthly))
-  .replaceAll("{{probationMonths}}", String(offer.terms?.probationMonths || 3))
+  .replaceAll("{{probationMonths}}", String(offer.terms?.probationMonths ?? 3))
   .replaceAll("{{noticePeriodDays}}", String(offer.terms?.noticePeriodDays || 30))
   .replaceAll("{{workingHours}}", offer.terms?.workingHours || "As per company policy")
   .replaceAll("{{issuedDate}}", dateText(offer.issuedDate))
@@ -229,7 +229,7 @@ const generateOfferLetterPdf = async ({ offer, companyName, companyLogoUrl }) =>
     ["Department", offer.department || "General"],
     ["Work location", offer.branch || "Corporate Headquarters"],
     ["Expected joining date", dateText(offer.expectedJoinDate)],
-    ["Monthly CTC", money(offer.compensation?.grossMonthly || offer.salary)],
+    ["Gross monthly salary", money(offer.compensation?.grossMonthly || offer.salary)],
     ["Annual CTC", money(offer.compensation?.ctcAnnual || Number(offer.salary || 0) * 12)],
   ];
 

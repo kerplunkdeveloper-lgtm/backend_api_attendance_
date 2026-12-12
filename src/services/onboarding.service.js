@@ -53,6 +53,28 @@ const parseJoiningDate = (value) => {
 
 const joiningDateError = () => Object.assign(new Error("Joining date must be a valid date in YYYY-MM-DD format"), { statusCode: 400 });
 
+// Older candidates stored annual CTC in proposedSalary. New invitations store
+// the HR-entered monthly gross amount separately, without changing old records.
+const candidateGrossMonthly = (candidate) => {
+  if (candidate?.proposedGrossMonthly != null) {
+    const monthly = Number(candidate.proposedGrossMonthly);
+    return Number.isFinite(monthly) && monthly > 0 ? monthly : null;
+  }
+  if (candidate?.proposedSalary != null) {
+    const legacyAnnual = Number(candidate.proposedSalary);
+    return Number.isFinite(legacyAnnual) && legacyAnnual > 0 ? legacyAnnual / 12 : null;
+  }
+  return null;
+};
+
+const requireCandidateGrossMonthly = (candidate) => {
+  const monthly = candidateGrossMonthly(candidate);
+  if (monthly == null) {
+    throw Object.assign(new Error("Enter a valid gross monthly salary before generating the offer or activating this employee."), { statusCode: 400 });
+  }
+  return monthly;
+};
+
 const assertPortalCandidate = (candidate, { allowClosedReadOnly = false } = {}) => {
   if (!candidate) {
     const error = new Error("Invalid or expired onboarding invitation link");
@@ -159,12 +181,23 @@ class OnboardingService {
       shiftId,
       expectedJoinDate: expectedJoinDateRaw,
       joiningDate,
-      proposedSalary: proposedSalaryRaw,
+      proposedSalary: legacyProposedSalaryRaw,
+      proposedGrossMonthly: proposedGrossMonthlyRaw,
       offeredSalary,
       avatarFile,
     } = data;
     const expectedJoinDate = expectedJoinDateRaw || joiningDate;
-    const proposedSalary = proposedSalaryRaw ?? offeredSalary;
+    // Legacy callers sent annual CTC as proposedSalary/offeredSalary. Prefer
+    // the explicit monthly field and keep old clients compatible.
+    const legacyAnnualSalary = legacyProposedSalaryRaw ?? offeredSalary;
+    const parsedGrossMonthly = proposedGrossMonthlyRaw != null && proposedGrossMonthlyRaw !== ""
+      ? Number(proposedGrossMonthlyRaw)
+      : legacyAnnualSalary != null && legacyAnnualSalary !== ""
+        ? Number(legacyAnnualSalary) / 12
+        : null;
+    if (!Number.isFinite(parsedGrossMonthly) || parsedGrossMonthly <= 0 || parsedGrossMonthly > 99999999.99) {
+      throw Object.assign(new Error("Enter a gross monthly salary greater than zero."), { statusCode: 400 });
+    }
 
     if (!firstName || !firstName.trim()) {
       const error = new Error("Candidate first name is required");
@@ -283,7 +316,7 @@ class OnboardingService {
         branchId: branchId || null,
         shiftId: shiftId || null,
         expectedJoinDate: joinDateOnly,
-        proposedSalary: proposedSalary ? Number(proposedSalary) : null,
+        proposedGrossMonthly: parsedGrossMonthly,
         status: "INVITED",
         hrReviewerId: hrUserId || null,
         expiresAt: new Date(Date.now() + PORTAL_TTL_MS),
@@ -867,14 +900,14 @@ class OnboardingService {
       : generateTempPassword();
     const passwordHash = await bcrypt.hash(tempPassword, 10);
     const assignedRole = resolveAssignableRole(role, actorRole);
+    // The new code continues this company's own sequence (its prefix and last number), after its joining date.
     const finalEmployeeCode =
-      employeeCode?.trim() || await getNextEmployeeCode(organizationId, prisma);
+      employeeCode?.trim() || await getNextEmployeeCode(organizationId, prisma, "EMPLOYEE", candidate.organization?.name, actualJoiningDate);
 
     // Prepare Offer Letter data compilation
     const offerLetterRef = `WP-OFF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    // proposedSalary is the annual CTC shown by the UI; payroll stores the
-    // monthly equivalent in SalaryStructure.
-    const salaryVal = candidate.proposedSalary ? Number(candidate.proposedSalary) / 12 : 50000;
+    // Salary input is gross monthly. Legacy candidates are converted from annual CTC.
+    const salaryVal = requireCandidateGrossMonthly(candidate);
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
@@ -904,7 +937,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -951,39 +984,44 @@ class OnboardingService {
       });
 
       // 2. Create Employee, unless the offer acceptance already created it.
-      const newEmployee = existingUser?.employee || await tx.employee.create({
-        data: {
-          organizationId,
-          userId: newUser.id,
-          employeeCode: finalEmployeeCode,
-          firstName: candidate.firstName,
-          lastName: candidate.lastName,
-          phone: candidate.phone,
-          avatarUrl: candidate.avatarUrl || candidateAvatar,
-          avatarStorageKey: candidate.avatarStorageKey || null,
-          status: "ACTIVE",
-          branchId: candidate.branchId,
-          departmentId: candidate.departmentId,
-          shiftId: candidate.shiftId,
-          // Promote the fields the candidate already provided so they are not
-          // silently dropped after conversion.
-          designation: candidate.designation || null,
-          dateOfJoining: actualJoiningDate,
-          dateOfBirth: candidate.dateOfBirth || null,
-          gender: ["MALE", "FEMALE"].includes(String(candidate.gender || "").trim().toUpperCase())
-            ? String(candidate.gender).trim().toUpperCase()
-            : null,
-          workEmail: candidate.email || null,
-          panNumber: candidate.panNumber || null,
-          uanNumber: candidate.uanNumber || null,
-          bankName: candidate.bankName || null,
-          bankAccountNumber: candidate.accountNumber || candidate.bankAccountNumber || null,
-          bankIfsc: candidate.ifscCode || candidate.bankIfsc || null,
-          emergencyContactName: candidate.emergencyContactName || null,
-          emergencyContactPhone: candidate.emergencyContactPhone || null,
-          address: candidate.currentAddress || candidate.permanentAddress || candidate.address || null,
-        },
-      });
+      const newEmployee = existingUser?.employee
+        ? await tx.employee.update({
+          where: { id: existingUser.employee.id },
+          data: { status: "PROBATION", dateOfJoining: actualJoiningDate },
+        })
+        : await tx.employee.create({
+          data: {
+            organizationId,
+            userId: newUser.id,
+            employeeCode: finalEmployeeCode,
+            firstName: candidate.firstName,
+            lastName: candidate.lastName,
+            phone: candidate.phone,
+            avatarUrl: candidate.avatarUrl || candidateAvatar,
+            avatarStorageKey: candidate.avatarStorageKey || null,
+            status: "PROBATION",
+            branchId: candidate.branchId,
+            departmentId: candidate.departmentId,
+            shiftId: candidate.shiftId,
+            // Promote the fields the candidate already provided so they are not
+            // silently dropped after conversion.
+            designation: candidate.designation || null,
+            dateOfJoining: actualJoiningDate,
+            dateOfBirth: candidate.dateOfBirth || null,
+            gender: ["MALE", "FEMALE"].includes(String(candidate.gender || "").trim().toUpperCase())
+              ? String(candidate.gender).trim().toUpperCase()
+              : null,
+            workEmail: candidate.email || null,
+            panNumber: candidate.panNumber || null,
+            uanNumber: candidate.uanNumber || null,
+            bankName: candidate.bankName || null,
+            bankAccountNumber: candidate.accountNumber || candidate.bankAccountNumber || null,
+            bankIfsc: candidate.ifscCode || candidate.bankIfsc || null,
+            emergencyContactName: candidate.emergencyContactName || null,
+            emergencyContactPhone: candidate.emergencyContactPhone || null,
+            address: candidate.currentAddress || candidate.permanentAddress || candidate.address || null,
+          },
+        });
 
       if (existingUser?.employee && (candidate.avatarUrl || candidate.avatarStorageKey)) {
         await tx.employee.update({
@@ -1189,7 +1227,7 @@ class OnboardingService {
     const offerLetterRef =
       candidate.offerLetterRef ||
       `WP-OFF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const salaryVal = candidate.proposedSalary ? Number(candidate.proposedSalary) / 12 : 50000;
+    const salaryVal = requireCandidateGrossMonthly(candidate);
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
@@ -1219,7 +1257,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -1279,7 +1317,7 @@ class OnboardingService {
 
     // Generate Offer Letter
     const offerLetterRef = `WP-OFF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const salaryVal = candidate.proposedSalary ? Number(candidate.proposedSalary) / 12 : 50000;
+    const salaryVal = requireCandidateGrossMonthly(candidate);
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
@@ -1309,7 +1347,7 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: 3,
+        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
@@ -1369,7 +1407,7 @@ class OnboardingService {
     const deliveryChannel = "EMAIL";
     let offerLetterData = candidate.offerLetterData;
     if (!isResend) {
-      const salaryMonthly = candidate.proposedSalary ? Number(candidate.proposedSalary) / 12 : 50000;
+      const salaryMonthly = requireCandidateGrossMonthly(candidate);
       const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
       offerLetterData = {
         ...(candidate.offerLetterData || {}),
@@ -1396,7 +1434,7 @@ class OnboardingService {
           hraMonthly: Math.round(salaryMonthly * 0.3),
           specialAllowanceMonthly: Math.round(salaryMonthly * 0.2),
         },
-        terms: candidate.offerLetterData?.terms || { probationMonths: 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
+        terms: candidate.offerLetterData?.terms || { probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
         template: offerTemplate,
         templateVersion: offerTemplate.version,
       };
@@ -1404,6 +1442,13 @@ class OnboardingService {
 
     const offerUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`;
     const candidateName = `${candidate.firstName} ${candidate.lastName || ""}`.trim();
+    // Always use the candidate record as the source of truth, including when
+    // an older offer snapshot is resent.
+    offerLetterData = {
+      ...offerLetterData,
+      candidateName,
+      email: candidate.email,
+    };
       const offerMessage = {
       designation: offerLetterData.designation,
       department: offerLetterData.department,

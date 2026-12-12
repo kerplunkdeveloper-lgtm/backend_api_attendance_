@@ -36,6 +36,34 @@ const organizationPrefix = (organizationName) => {
 };
 
 /**
+ * Parses a code into its prefix and number, or null when it is not a normal sequence code.
+ * Legacy timestamp codes (six or more digits) and one-off codes such as "DUMMY" are ignored.
+ */
+const parseCode = (value) => {
+  const text = String(value || "").trim();
+  const match = text.match(COMMON_CODE_PATTERN) || text.match(LEGACY_PREFIXED_CODE_PATTERN);
+  if (!match) return null;
+  const number = Number(match[2]);
+  if (!Number.isInteger(number) || number < 1 || number > 99999) return null;
+  return { prefix: match[1].toUpperCase(), number, width: String(match[2]).length };
+};
+
+/**
+ * The prefix to continue with. Normally it comes from the company name, but a company that already has
+ * numbered codes under another prefix (renamed company, imported "EM091"-style codes) keeps counting from
+ * those instead of restarting at 001 under a new prefix.
+ */
+const resolvePrefix = (employees, namePrefix) => {
+  const counts = new Map();
+  for (const employee of employees) {
+    const parsed = parseCode(employee.employeeCode);
+    if (parsed) counts.set(parsed.prefix, (counts.get(parsed.prefix) || 0) + 1);
+  }
+  if (!counts.size || counts.has(namePrefix)) return namePrefix;
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+};
+
+/**
  * Returns the next human-friendly employee code for one organization.
  * Legacy timestamp codes (six or more digits) are ignored so they do not
  * permanently pollute the sequence with values such as EMP-519622.
@@ -46,11 +74,11 @@ const organizationPrefix = (organizationName) => {
  */
 const getNextEmployeeCode = async (organizationId, db, role = "EMPLOYEE", organizationName = "Clocked", joiningDate = null) => {
   if (["COMPANY_ADMIN", "SUPER_ADMIN"].includes(String(role || "").trim().toUpperCase())) return null;
-  const companyPrefix = organizationPrefix(organizationName);
   const employees = await db.employee.findMany({
     where: { organizationId },
     select: { employeeCode: true, dateOfJoining: true },
   });
+  const companyPrefix = resolvePrefix(employees, organizationPrefix(organizationName));
   const joinTime = joiningDate ? new Date(joiningDate).getTime() : NaN;
   let floor = 0;
 
@@ -58,21 +86,20 @@ const getNextEmployeeCode = async (organizationId, db, role = "EMPLOYEE", organi
   let highest = 0;
   let sequenceWidth = 0;
   for (const employee of employees) {
-    const value = String(employee.employeeCode || "").trim();
-    const match = value.match(COMMON_CODE_PATTERN) || value.match(LEGACY_PREFIXED_CODE_PATTERN);
-    if (!match || match[1].toUpperCase() !== companyPrefix) continue;
-    const number = Number(match[2]);
-    if (!Number.isInteger(number) || number < 1 || number > 99999) continue;
+    const parsed = parseCode(employee.employeeCode);
+    if (!parsed || parsed.prefix !== companyPrefix) continue;
+    const number = parsed.number;
     used.add(number);
     highest = Math.max(highest, number);
     // Keep the organization's established format. For example, JK89 -> JK90
     // while a company already using three digits continues with JK090.
-    sequenceWidth = Math.max(sequenceWidth, String(match[2]).length);
+    sequenceWidth = Math.max(sequenceWidth, parsed.width);
     const joined = employee.dateOfJoining ? new Date(employee.dateOfJoining).getTime() : NaN;
     if (!Number.isNaN(joinTime) && !Number.isNaN(joined) && joined <= joinTime) floor = Math.max(floor, number);
   }
 
-  let next = floor + 1;
+  // No joining date: continue after the last number. With one: take the first free slot after everyone who joined by then.
+  let next = Number.isNaN(joinTime) ? highest + 1 : floor + 1;
   while (used.has(next)) next += 1;
   return `${companyPrefix}${String(next).padStart(sequenceWidth || 3, "0")}`;
 };

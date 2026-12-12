@@ -89,4 +89,17 @@ describe("approved OT session start gate", () => {
     assert.equal(write.data.otCheckOut.toISOString(), "2026-12-06T15:00:00.000Z");
     assert.equal(result.request.approvedMinutes, 60);
   });
+
+  it("keeps an explicit zero-minute approval at zero when the employee punches out", async () => {
+    requestToClose = {
+      id: "ot-demo", status: "APPROVED", requestedMinutes: 60, approvedMinutes: 0,
+      otCheckIn: new NativeDate("2026-12-06T13:30:00.000Z"), otCheckOut: null,
+    };
+    freezeAt("2026-12-06T14:00:00.000Z");
+
+    await overtime.endOvertimeSession("org-demo", "user-demo", "ot-demo");
+
+    assert.equal(write.data.requestedMinutes, 30);
+    assert.equal(write.data.approvedMinutes, 0);
+  });
 });

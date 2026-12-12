@@ -2534,7 +2534,15 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   const today = getLocalDateOnly(new Date(), timezone);
   // Punch-out is a derived filter: an open attendance session has a punch-in
   // but no punch-out, regardless of whether its stored status is PRESENT/LATE.
-  if (status === "PUNCH_OUT") {
+  if (status === "CLIENT_VISIT" || status === "TRAVEL") {
+    // Client Visit and Travel are recorded as work-mode prefixes in wfhNote;
+    // they intentionally remain independent of the attendance duration status.
+    where.checkIn = { not: null };
+    where.OR = [
+      { wfhNote: { startsWith: `${status}:` } },
+      { wfhNote: status },
+    ];
+  } else if (status === "PUNCH_OUT") {
     where.checkIn = { not: null };
     where.checkOut = null;
     where.status = { not: "ABSENT" };
