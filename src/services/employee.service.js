@@ -515,7 +515,7 @@ const getEmployeeById = async (organizationId, employeeId, actorRole = "EMPLOYEE
   }
 
   // Admins and HR open the full profile (it feeds the edit form); the route already excludes plain employees.
-  return ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"].includes(actorRole)
+  return ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"].includes(actorRole)
     ? presentEmployeeImage(employee)
     : withoutSensitiveEmployeeFields(employee);
 };
@@ -966,10 +966,11 @@ const setEmployeesAccess = async (organizationId, employeeIds, action, actor = {
 };
 
 /**
- * 6. POST /api/employees/invite — Admin invites an employee by email.
+ * 6. POST /api/employees/invite — HR, managers, or admins invite an employee by email.
  * Auto-creates User+Employee account, sends welcome email with temp credentials.
  */
 const inviteEmployee = async (organizationId, invitedByUserId, data, actorRole = "COMPANY_ADMIN") => {
+  await assertRolesAccess(organizationId, actorRole);
   const emailService = require("./email.service");
   const {
     role = "EMPLOYEE",
@@ -1130,7 +1131,8 @@ const inviteEmployee = async (organizationId, invitedByUserId, data, actorRole =
 };
 
 /** Resend credentials only while the invited user still has the forced-password state. */
-const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId) => {
+const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId, actorRole = "COMPANY_ADMIN") => {
+  await assertRolesAccess(organizationId, actorRole);
   const employee = await prisma.employee.findFirst({
     where: { id: employeeId, organizationId, deletedAt: null },
     include: { user: true, organization: { select: { name: true, logoUrl: true } } },

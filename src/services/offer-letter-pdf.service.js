@@ -144,7 +144,7 @@ const appendOfferDetailsPage = (document, offer, companyName) => {
     ["Department", offer.department || "General"],
     ["Work location", offer.branch || "Corporate Headquarters"],
     ["Joining date", dateText(offer.expectedJoinDate)],
-    ["Monthly CTC", money(offer.compensation?.grossMonthly || offer.salary)],
+    ["Gross monthly salary", money(offer.compensation?.grossMonthly || offer.salary)],
     ["Annual CTC", money(offer.compensation?.ctcAnnual || Number(offer.salary || 0) * 12)],
   ];
   rows.forEach(([label, value], index) => {
@@ -229,7 +229,7 @@ const generateOfferLetterPdf = async ({ offer, companyName, companyLogoUrl }) =>
     ["Department", offer.department || "General"],
     ["Work location", offer.branch || "Corporate Headquarters"],
     ["Expected joining date", dateText(offer.expectedJoinDate)],
-    ["Monthly CTC", money(offer.compensation?.grossMonthly || offer.salary)],
+    ["Gross monthly salary", money(offer.compensation?.grossMonthly || offer.salary)],
     ["Annual CTC", money(offer.compensation?.ctcAnnual || Number(offer.salary || 0) * 12)],
   ];
 

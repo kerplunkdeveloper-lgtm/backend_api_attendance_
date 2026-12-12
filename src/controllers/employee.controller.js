@@ -314,7 +314,8 @@ const resendInvite = async (req, res) => {
     const result = await employeeService.resendEmployeeInvite(
       req.user.organizationId,
       req.user.id,
-      req.params.id
+      req.params.id,
+      req.user.role
     );
 
     return res.json(result);

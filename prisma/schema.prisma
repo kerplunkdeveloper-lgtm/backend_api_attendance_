@@ -1825,6 +1825,9 @@ model OnboardingCandidate {
   branchId         String?
   shiftId          String?
   expectedJoinDate DateTime @db.Date
+  // New invitations store the single gross monthly amount entered by HR.
+  proposedGrossMonthly Decimal? @db.Decimal(10, 2)
+  // Legacy annual amount retained for existing onboarding candidates.
   proposedSalary   Decimal? @db.Decimal(10, 2)
 
   // Filled by Candidate

@@ -131,7 +131,8 @@ class OvertimeService {
     }
 
     const approvedLimit = Number(request.approvedMinutes ?? request.requestedMinutes ?? 0);
-    const payableMinutes = Math.min(requestedMinutes, approvedLimit || requestedMinutes);
+    // A reviewed limit of 0 is an explicit decision, not a missing value.
+    const payableMinutes = Math.min(requestedMinutes, Math.max(0, approvedLimit));
     const updated = await prisma.overtimeRequest.update({
       where: { id: request.id },
       data: {

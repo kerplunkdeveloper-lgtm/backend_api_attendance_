@@ -4,7 +4,7 @@ const { proRataFinalSalary, encashableLeaveDays } = require("../utils/finalSettl
 const notificationService = require("./notification.service");
 const auditService = require("./audit.service");
 const { getPolicy, getOrgDateOnly } = require("./attendance.service");
-const { employeeAvatarUrl, presentEmployeeImage } = require("../utils/privateMediaUrls");
+const { employeeAvatarUrl, organizationLogoUrl, presentEmployeeImage } = require("../utils/privateMediaUrls");
 const { getExitOutcome } = require("../utils/exitOutcome");
 
 const EXIT_ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"];
@@ -1125,7 +1125,8 @@ class OffboardingService {
         email: organization.email || "hr@workpulse.io",
         phone: organization.phone || "+91 80 4000 0000",
         address: organization.address || "Corporate Towers, High-Tech City, Bengaluru, KA 560100",
-        logoUrl: organization.logoUrl || null,
+        // A logo uploaded to S3 has no logoUrl, only a storage key; this maps it to the authenticated logo route.
+        logoUrl: organizationLogoUrl(organization),
       },
       template: presentExitDocumentTemplates(organization.hrAccess?.EXIT_DOCUMENT_TEMPLATES),
       employee: {

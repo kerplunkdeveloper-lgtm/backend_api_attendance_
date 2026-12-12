@@ -431,15 +431,15 @@ class EmailService {
     const workingHours = escapeHtml(offer.terms?.workingHours || "As per company policy");
 
     const contentHtml = `
-      <p class="text">Dear <strong>${candidateName}</strong>,</p>
+      <p class="text">Dear <strong>${offerName}</strong>,</p>
       <p class="text">
-        Congratulations! We are delighted to extend an official job offer for the position of <strong>${designation}</strong>.
+        Congratulations! We are delighted to extend an official job offer for the position of <strong>${offerDesignation}</strong>.
       </p>
       <div class="info-card">
-        <div class="info-row"><span class="info-label">Designation:</span><span class="info-value">${designation}</span></div>
-        <div class="info-row"><span class="info-label">Department:</span><span class="info-value">${department || "General"}</span></div>
+        <div class="info-row"><span class="info-label">Designation:</span><span class="info-value">${offerDesignation}</span></div>
+        <div class="info-row"><span class="info-label">Department:</span><span class="info-value">${offerDepartment}</span></div>
         <div class="info-row"><span class="info-label">Expected Joining:</span><span class="info-value">${joinDateStr}</span></div>
-        ${salary ? `<div class="info-row"><span class="info-label">Monthly CTC:</span><span class="info-value">₹${Number(salary).toLocaleString("en-IN")}</span></div>` : ""}
+        ${monthlyCtc ? `<div class="info-row"><span class="info-label">Gross monthly salary:</span><span class="info-value">₹${Number(monthlyCtc).toLocaleString("en-IN")}</span></div>` : ""}
       </div>
       <h2 style="font-size: 16px; color: #163b8f; margin: 28px 0 12px;">Complete offer details</h2>
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin: 16px 0;">
@@ -449,7 +449,7 @@ class EmailService {
         <p style="font-size: 14px; color: #475569; margin: 6px 0;">Department: <strong>${offerDepartment}</strong></p>
         <p style="font-size: 14px; color: #475569; margin: 6px 0;">Work location: <strong>${offerBranch}</strong></p>
         <p style="font-size: 14px; color: #475569; margin: 6px 0;">Joining date: <strong>${joinDateStr}</strong></p>
-        <p style="font-size: 14px; color: #475569; margin: 6px 0;">Monthly CTC: <strong>INR ${Number(monthlyCtc || 0).toLocaleString("en-IN")}</strong></p>
+        <p style="font-size: 14px; color: #475569; margin: 6px 0;">Gross monthly salary: <strong>INR ${Number(monthlyCtc || 0).toLocaleString("en-IN")}</strong></p>
         <p style="font-size: 14px; color: #475569; margin: 6px 0;">Annual CTC: <strong>INR ${Number(annualCtc || 0).toLocaleString("en-IN")}</strong></p>
       </div>
       <h2 style="font-size: 16px; color: #163b8f; margin: 28px 0 12px;">Terms and conditions</h2>
