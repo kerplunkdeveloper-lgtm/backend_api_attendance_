@@ -1,6 +1,7 @@
 const prisma = require("../config/database");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const fcmService = require("./firebase-messaging.service");
+const { DISMISSED_AUTHOR, isGeneratedCelebration } = require("../utils/celebrationPosts");
 
 const MANAGE_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
 const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
@@ -48,7 +49,7 @@ async function list(organizationId, user) {
     orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
     take: 50,
   });
-  return rows.map((row) => withState(row, now));
+  return rows.filter((row) => row.createdByUserId !== DISMISSED_AUTHOR).map((row) => withState(row, now));
 }
 
 async function notifyEveryone(organizationId, authorUserId, title) {
@@ -168,8 +169,13 @@ async function update(organizationId, user, id, payload = {}) {
 }
 
 async function remove(organizationId, user, id) {
-  await findEditable(organizationId, user, id);
-  await prisma.announcement.delete({ where: { id } });
+  const existing = await findEditable(organizationId, user, id);
+  // Today's birthday/anniversary is hidden rather than deleted, so it is not generated again.
+  if (isGeneratedCelebration(existing) && existing.expiresAt > new Date()) {
+    await prisma.announcement.update({ where: { id }, data: { createdByUserId: DISMISSED_AUTHOR } });
+  } else {
+    await prisma.announcement.delete({ where: { id } });
+  }
   return { success: true };
 }
 

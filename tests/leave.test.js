@@ -78,6 +78,9 @@ const prisma = {
   holiday: {
     findMany: async () => [],
   },
+  companyLeave: {
+    findMany: async () => [],
+  },
   shift: {
     findUnique: async () => employee.shift,
   },
@@ -155,5 +158,14 @@ describe("leave", () => {
     });
     assert.equal(reviewed.status, "APPROVED");
     assert.equal(prisma._usedDays, 3);
+  });
+
+  it("does not charge leave for a day the company has already given off", async () => {
+    const day = new Date(futureLeaveDate);
+    prisma.companyLeave.findMany = async () => [{ startDate: day, endDate: day }];
+    await assert.rejects(
+      leaveService.createLeaveRequest("user-1", "org-1", { leaveTypeId: "lt-1", startDate: futureLeaveDate, endDate: futureLeaveDate, reason: "Family" }),
+      /company leave or week-offs/,
+    );
   });
 });

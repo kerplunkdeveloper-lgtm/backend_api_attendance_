@@ -1,4 +1,5 @@
 const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain");
+const { companyLeaveDateKeys } = require("./leave-calendar.service");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const prisma = require("../config/database");
 const { parsePagination } = require("../utils/pagination");
@@ -540,7 +541,8 @@ class LeaveService {
     const holidays = await prisma.holiday.findMany({
       where: { organizationId, date: { gte: newStart, lte: newEnd }, OR: [{ branchId: null }, ...(request.employee.branchId ? [{ branchId: request.employee.branchId }] : [])], isOptional: false },
     });
-    const holidayKeys = new Set(holidays.map((holiday) => toDateKey(holiday.date)));
+    const companyKeys = await companyLeaveDateKeys(prisma, organizationId, request.employee.branchId, newStart, newEnd);
+    const holidayKeys = new Set([...holidays.map((holiday) => toDateKey(holiday.date)), ...companyKeys]);
     const workingDays = classifyRangeDays(newStart, newEnd, holidayKeys, parseWorkingDays(request.employee.shift)).leaveDays.length;
     const requestedDays = request.halfDayPeriod ? 0.5 : workingDays;
     if (requestedDays !== Number(request.totalDays)) throw Object.assign(new Error("Date changes must keep the same number of leave days"), { statusCode: 400 });
@@ -729,7 +731,9 @@ class LeaveService {
       },
     });
 
-    const holidayDatesSet = new Set(holidaysInRange.map((h) => toDateKey(h.date)));
+    // Company leave is already a day off, so it is not charged to the employee's balance either.
+    const companyKeys = await companyLeaveDateKeys(prisma, organizationId, employee.branchId, start, end);
+    const holidayDatesSet = new Set([...holidaysInRange.map((h) => toDateKey(h.date)), ...companyKeys]);
 
     const shift = employee.shiftId
       ? await prisma.shift.findUnique({ where: { id: employee.shiftId } })
@@ -741,7 +745,7 @@ class LeaveService {
 
     if (effectiveWorkingDays === 0) {
       const error = new Error(
-        "The selected range contains no working days — it falls entirely on holidays or week-offs."
+        "The selected range contains no working days — it falls entirely on holidays, company leave or week-offs."
       );
       error.statusCode = 400;
       throw error;
@@ -1267,7 +1271,8 @@ class LeaveService {
             isOptional: false,
           },
         });
-        const holidayDatesSet = new Set(holidaysInRange.map((h) => toDateKey(h.date)));
+        const companyKeys = await companyLeaveDateKeys(tx, organizationId, request.employee.branchId, request.startDate, request.endDate);
+        const holidayDatesSet = new Set([...holidaysInRange.map((h) => toDateKey(h.date)), ...companyKeys]);
 
         const shift = request.employee.shiftId
           ? await tx.shift.findUnique({ where: { id: request.employee.shiftId } })

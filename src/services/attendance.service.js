@@ -517,7 +517,7 @@ const isShiftPastPunchInCutoff = (shift, at, timezone) => {
 const shiftPunchCutoffMessage = (shift) =>
   `Your ${shift?.name || "shift"} ended at ${shift?.endTime}. Punching in is closed for today.`;
 
-const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude, accuracy, timestamp, workMode = "OFFICE", note, actorRole = null, deviceId = null, skipGeofence = false, source = "WEB", clientEventId = null, locationLabel = null }) => {
+const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude, accuracy, timestamp, workMode = "OFFICE", note, actorRole = null, deviceId = null, skipGeofence = false, source = "WEB", punchMethod = null, clientEventId = null, locationLabel = null }) => {
   const employee = await resolveEmployee(userId, employeeId, organizationId, actorRole);
   const checkInTime = assertPunchTimestamp(timestamp, { actorRole, source });
   const timezone = await getOrgTimezone(organizationId);
@@ -841,6 +841,7 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
       data: {
         attendanceId: record.id,
         type: "CHECK_IN",
+        ...(punchMethod ? { method: punchMethod } : source ? { method: source } : {}),
         timestamp: checkInTime,
         latitude: latitude ? String(latitude) : null,
         longitude: longitude ? String(longitude) : null,
@@ -1069,7 +1070,7 @@ const wfhCheckIn = async ({ userId, employeeId, organizationId, timestamp, wfhNo
 // ─────────────────────────────────────────────────────────────────────────────
 
 
-const checkOut = async ({ userId, employeeId, organizationId, latitude, longitude, accuracy, timestamp, workMode, note, actorRole = null, deviceId = null, skipGeofence = false, source = "WEB", clientEventId = null, locationLabel = null }) => {
+const checkOut = async ({ userId, employeeId, organizationId, latitude, longitude, accuracy, timestamp, workMode, note, actorRole = null, deviceId = null, skipGeofence = false, source = "WEB", punchMethod = null, clientEventId = null, locationLabel = null }) => {
   const employee = await resolveEmployee(userId, employeeId, organizationId, actorRole);
   const policy = await getPolicy(organizationId);
   assertLocationCaptured({ latitude, longitude, action: "out", skip: skipGeofence || source === "BIOMETRIC" || (isOnBehalf(employee, userId) && ADMIN_ROLES.includes(actorRole)) });
@@ -1465,6 +1466,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
       data: {
         attendanceId: attendance.id,
         type: "CHECK_OUT",
+        ...(punchMethod ? { method: punchMethod } : source ? { method: source } : {}),
         timestamp: checkOutTime,
         latitude: latitude ? String(latitude) : null,
         longitude: longitude ? String(longitude) : null,

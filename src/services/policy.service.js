@@ -35,6 +35,7 @@ const DEFAULT_POLICY = {
   payrollCycleStartDay: 1,
   payrollCycleEndDay: 31,
   payrollDayBasis: "ACTUAL_DAYS",
+  weeklyOffWorkMultiplier: 1,
   halfDayThresholdMinutes: 240,
   halfDaySalaryMode: "HALF_DAY_RATE",
   maxLatesBeforeDeduction: 3,
@@ -103,6 +104,7 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   ...(policy || {}),
   organizationId,
   lateDeductionPercent: Number(policy?.lateDeductionPercent ?? DEFAULT_POLICY.lateDeductionPercent),
+  weeklyOffWorkMultiplier: Number(policy?.weeklyOffWorkMultiplier ?? DEFAULT_POLICY.weeklyOffWorkMultiplier),
   halfDaySalaryMode: ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(policy?.halfDaySalaryMode)) ? String(policy.halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode,
   breakDeductionEnabled: Boolean(policy?.breakDeductionEnabled ?? DEFAULT_POLICY.breakDeductionEnabled),
   lunchDeductionEnabled: Boolean(policy?.lunchDeductionEnabled ?? DEFAULT_POLICY.lunchDeductionEnabled),
@@ -187,6 +189,7 @@ class PolicyService {
       payrollCycleStartDay,
       payrollCycleEndDay,
       payrollDayBasis,
+      weeklyOffWorkMultiplier,
       halfDayThresholdMinutes,
       halfDaySalaryMode,
       maxLatesBeforeDeduction,
@@ -240,6 +243,15 @@ class PolicyService {
     if (payrollCycleStartDay !== undefined) payload.payrollCycleStartDay = normalizeCycleDay(payrollCycleStartDay, DEFAULT_POLICY.payrollCycleStartDay);
     if (payrollCycleEndDay !== undefined) payload.payrollCycleEndDay = normalizeCycleDay(payrollCycleEndDay, DEFAULT_POLICY.payrollCycleEndDay);
     if (payrollDayBasis !== undefined) payload.payrollDayBasis = normalizeDayBasis(payrollDayBasis, DEFAULT_POLICY.payrollDayBasis);
+    if (weeklyOffWorkMultiplier !== undefined) {
+      const multiplier = Number(weeklyOffWorkMultiplier);
+      if (![1, 2].includes(multiplier)) {
+        const error = new Error("Weekly-off work multiplier must be either 1 or 2.");
+        error.statusCode = 400;
+        throw error;
+      }
+      payload.weeklyOffWorkMultiplier = multiplier;
+    }
     if (halfDayThresholdMinutes !== undefined) payload.halfDayThresholdMinutes = boundedNumber("Half-day threshold", halfDayThresholdMinutes, { min: 0, max: 1440, integer: true });
     if (halfDaySalaryMode !== undefined) payload.halfDaySalaryMode = ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(halfDaySalaryMode)) ? String(halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode;
     if (maxLatesBeforeDeduction !== undefined) payload.maxLatesBeforeDeduction = boundedNumber("Lates before deduction", maxLatesBeforeDeduction, { min: 0, max: 31, integer: true });
@@ -356,6 +368,7 @@ class PolicyService {
         delete legacyPayload.lunchFixedPerMinute;
         delete legacyPayload.maxPauseDeductionPerDay;
         delete legacyPayload.halfDaySalaryMode;
+        delete legacyPayload.weeklyOffWorkMultiplier;
         delete legacyPayload.pauseOverdueAlertEnabled;
         delete legacyPayload.pauseOverdueRepeatMinutes;
         delete legacyPayload.pauseOverdueMaxReminders;

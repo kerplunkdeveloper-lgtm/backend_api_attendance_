@@ -159,13 +159,13 @@ const policyDateKey = (value) => value instanceof Date
   : value ? String(value).slice(0, 10) : null;
 
 // Payslip fields behind each earnings/deductions line, used to add year-to-date (YTD) figures.
-const EARNING_YTD_FIELDS = { "Earned Basic (before deductions)": "baseSalary", "House Rent Allowance (HRA)": "hra", "Transport Allowance": "transport", "Special Allowance": "special", "Other Allowance": "otherAllowance", "Location-based Travel Allowance": "travelAllowance", "Approved Expense Reimbursements": "reimbursements" };
+const EARNING_YTD_FIELDS = { "Earned Basic (before deductions)": "baseSalary", "House Rent Allowance (HRA)": "hra", "Transport Allowance": "transport", "Special Allowance": "special", "Other Allowance": "otherAllowance", "Weekly-off Work Pay": "weeklyOffWorkPay", "Location-based Travel Allowance": "travelAllowance", "Approved Expense Reimbursements": "reimbursements" };
 const DEDUCTION_YTD_FIELDS = { "Late Arrival Deduction": "lateDeduction", "Short Working Hours Deduction": "hoursShortfallDeduction", "Permission / Excess Hours Deduction": "permissionDeduction", "Extra Break Deduction": "breakDeduction", "Extra Lunch Deduction": "lunchDeduction", "Provident Fund (PF)": "pfDeduction", "Employee State Insurance (ESI)": "esiDeduction", "Professional Tax (PT)": "ptDeduction", "Tax Deducted at Source (TDS)": "tdsDeduction", "Loan / Advance Recovery": "loanRecovery" };
 const ytdFieldFor = (line, map, prefixes) => map[line.label] || Object.entries(prefixes).find(([prefix]) => String(line.label).startsWith(prefix))?.[1] || null;
-const YTD_SELECT = { month: true, year: true, status: true, baseSalary: true, hra: true, transport: true, special: true, otherAllowance: true, overtimePay: true, travelAllowance: true, reimbursements: true, unpaidLeaveDeduction: true, lateDeduction: true, hoursShortfallDeduction: true, permissionDeduction: true, breakDeduction: true, lunchDeduction: true, pfDeduction: true, esiDeduction: true, ptDeduction: true, tdsDeduction: true, loanRecovery: true, grossSalary: true, allowancesTotal: true, deductionsTotal: true, netSalary: true };
+const YTD_SELECT = { month: true, year: true, status: true, baseSalary: true, hra: true, transport: true, special: true, otherAllowance: true, overtimePay: true, weeklyOffWorkPay: true, travelAllowance: true, reimbursements: true, unpaidLeaveDeduction: true, lateDeduction: true, hoursShortfallDeduction: true, permissionDeduction: true, breakDeduction: true, lunchDeduction: true, pfDeduction: true, esiDeduction: true, ptDeduction: true, tdsDeduction: true, loanRecovery: true, grossSalary: true, allowancesTotal: true, deductionsTotal: true, netSalary: true };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, weeklyOffWorkMultiplier = 1, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -260,8 +260,10 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     const approvedSessionMinutes = Number(approvedOvertimeByKey?.get(dateKey) || 0);
     // When overtime approval is required, raw extra attendance time is not
     // payable by itself. Only approved OT sessions may increase earnings.
-    const overtimeMinutes = (attendanceOvertimeAllowed ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
+    const overtimeMinutes = (attendanceOvertimeAllowed && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
+    const weeklyOffWorkMinutes = weekOff ? recordedWorkingMinutes : 0;
+    const weeklyOffWorkPay = round2((weeklyOffWorkMinutes / 60) * Number(hourlyRate || 0) * Number(weeklyOffWorkMultiplier || 1));
     // On a half-day leave only the working half has an hours target, so the
     // leave half is never charged again as short hours. A half day marked
     // without punches has no hours to measure.
@@ -368,6 +370,9 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       lunchDeductionEnabled: Boolean(lunchDeductionEnabledForDay),
       overtimeMinutes,
       overtimePay,
+      weeklyOffWorkMinutes,
+      weeklyOffWorkMultiplier: weekOff ? Number(weeklyOffWorkMultiplier || 1) : null,
+      weeklyOffWorkPay,
       lateMinutes: Number(attendance?.lateMinutes || 0),
       perDaySalary: round2(dailyRate),
       lopDays,
@@ -377,7 +382,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       lateDeductionDays,
       lateDeduction: round2(lateDeduction),
       // Pay not yet punched for is not shown as earned, but is not deducted either.
-      earnedSalary: round2(Math.max(0, dailyRate - lopDeduction - unpunchedPay - lateDeduction - hoursShortfallDeduction - pauseDeduction.pauseDeduction + overtimePay)),
+      earnedSalary: round2(Math.max(0, dailyRate - lopDeduction - unpunchedPay - lateDeduction - hoursShortfallDeduction - pauseDeduction.pauseDeduction + overtimePay + weeklyOffWorkPay)),
     });
   }
   return rows;
@@ -833,6 +838,7 @@ class PayrollService {
       hourlyRate,
       requiredProductiveMinutes: productiveMinutesForShift(employee.shift),
       overtimeMultiplier,
+      weeklyOffWorkMultiplier: Number(policy.weeklyOffWorkMultiplier || 1),
       lateComingRules,
       shortHoursPolicies,
       maxLatesBeforeDeduction,
@@ -857,10 +863,11 @@ class PayrollService {
       }));
 
     let totalOvertimeMinutes = 0;
+    const weeklyOffDateKeys = new Set(dailyPayroll.filter((row) => row.status === "WEEK_OFF").map((row) => row.date));
     if (!policy.requireOtApproval) {
       attendances.forEach((att) => {
         // Shoot OT is paid only through its approved settlement below.
-        if (!att.wfhNote?.startsWith("SHOOT:")) totalOvertimeMinutes += att.overtimeMinutes || 0;
+        if (!att.wfhNote?.startsWith("SHOOT:") && !weeklyOffDateKeys.has(toIsoKey(att.date))) totalOvertimeMinutes += att.overtimeMinutes || 0;
       });
       totalOvertimeMinutes += [...approvedOvertimeByKey.values()].reduce((sum, minutes) => sum + Number(minutes || 0), 0);
     } else {
@@ -1026,7 +1033,8 @@ class PayrollService {
     });
     const loanRecovery = money.round(loanPreview.total || 0);
 
-    const grossSalary = money.sum(baseSalary, allowancesTotal, overtimePay, travelAllowance);
+    const weeklyOffWorkPay = money.round(dailyPayroll.reduce((sum, row) => sum + Number(row.weeklyOffWorkPay || 0), 0));
+    const grossSalary = money.sum(baseSalary, allowancesTotal, overtimePay, weeklyOffWorkPay, travelAllowance);
     const netSalary = money.atLeastZero(
       money.subtract(
         money.sum(money.subtract(grossSalary, deductionsTotal), reimbursements),
@@ -1074,6 +1082,7 @@ class PayrollService {
         overtimeMinutes: totalOvertimeMinutes,
         overtimeHours,
         overtimePay,
+        weeklyOffWorkPay,
         hourlyRate: money.round(hourlyRate),
         pauseHourlyRate: money.round(pauseHourlyRate),
         breakDeduction: breakDeduction,
@@ -1112,6 +1121,7 @@ class PayrollService {
         hourlyRate: money.round(hourlyRate),
         dailyRate: money.round(dailyRate),
         overtimePay,
+        weeklyOffWorkPay,
         travelAllowance,
         grossSalary,
       },
@@ -1379,6 +1389,7 @@ class PayrollService {
         otherAllowance: payroll.salaryBreakdown.otherAllowance || 0,
         allowancesTotal: payroll.salaryBreakdown.allowancesTotal,
         overtimePay: payroll.salaryBreakdown.overtimePay,
+        weeklyOffWorkPay: payroll.salaryBreakdown.weeklyOffWorkPay,
         travelAllowance: payroll.salaryBreakdown.travelAllowance || 0,
         overtimePayOverride: null,
         overtimeAdjustmentNote: null,
@@ -1996,7 +2007,7 @@ class PayrollService {
     const allowancesTotal = existing.allowancesTotal != null
       ? existing.allowancesTotal
       : money.sum(existing.hra, existing.transport, existing.special, existing.otherAllowance);
-    const grossSalary = money.sum(existing.baseSalary, allowancesTotal, amount, existing.travelAllowance || 0);
+    const grossSalary = money.sum(existing.baseSalary, allowancesTotal, amount, existing.weeklyOffWorkPay || 0, existing.travelAllowance || 0);
     const netSalary = money.atLeastZero(
       money.sum(money.subtract(grossSalary, existing.deductionsTotal), existing.reimbursements),
     );
@@ -2036,7 +2047,7 @@ class PayrollService {
     });
     rows.push(payslip);
     const sum = (field) => money.round(rows.reduce((total, row) => total + Number(row[field] || 0), 0));
-    const rowGross = (row) => Number(row.grossSalary || (Number(row.baseSalary || 0) + Number(row.allowancesTotal || 0) + Number(row.overtimePay || 0) + Number(row.travelAllowance || 0)));
+    const rowGross = (row) => Number(row.grossSalary || (Number(row.baseSalary || 0) + Number(row.allowancesTotal || 0) + Number(row.overtimePay || 0) + Number(row.weeklyOffWorkPay || 0) + Number(row.travelAllowance || 0)));
     for (const line of earnings) {
       const field = ytdFieldFor(line, EARNING_YTD_FIELDS, { "Overtime Pay": "overtimePay" });
       line.ytd = field ? sum(field) : Number(line.amount);
@@ -2094,7 +2105,7 @@ class PayrollService {
     ];
     const monthName = monthNames[payslip.month - 1];
 
-    const gross = Number(payslip.grossSalary || (Number(payslip.baseSalary) + Number(payslip.allowancesTotal) + Number(payslip.overtimePay) + Number(payslip.travelAllowance || 0)));
+    const gross = Number(payslip.grossSalary || (Number(payslip.baseSalary) + Number(payslip.allowancesTotal) + Number(payslip.overtimePay) + Number(payslip.weeklyOffWorkPay || 0) + Number(payslip.travelAllowance || 0)));
     const net = Number(payslip.netSalary);
 
     const storedTemplate = await prisma.payslipTemplate.findUnique({
@@ -2125,6 +2136,7 @@ class PayrollService {
       { label: "Special Allowance", amount: Number(payslip.special || 0), category: "ALLOWANCE" },
       ...(Number(payslip.otherAllowance || 0) > 0 ? [{ label: "Other Allowance", amount: Number(payslip.otherAllowance), category: "ALLOWANCE" }] : []),
       ...(Number(payslip.overtimePay || 0) > 0 ? [{ label: `Overtime Pay (${payslip.overtimeHours} hrs)`, amount: Number(payslip.overtimePay), category: "OVERTIME" }] : []),
+      ...(Number(payslip.weeklyOffWorkPay || 0) > 0 ? [{ label: "Weekly-off Work Pay", amount: Number(payslip.weeklyOffWorkPay), category: "WEEKLY_OFF_WORK" }] : []),
       ...(Number(payslip.travelAllowance || 0) > 0 ? [{ label: "Location-based Travel Allowance", amount: Number(payslip.travelAllowance), category: "TRAVEL_ALLOWANCE" }] : []),
       ...(Number(payslip.reimbursements || 0) > 0 ? [{ label: "Approved Expense Reimbursements", amount: Number(payslip.reimbursements), category: "REIMBURSEMENT" }] : []),
     ];

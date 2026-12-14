@@ -140,7 +140,7 @@ function periodRange(year, month, timeZone) {
  * Turns query filters into Prisma conditions (to be ANDed with the caller's scope).
  * `allowed` limits which filters a given endpoint honours.
  */
-function buildFilters(query, timeZone, allowed = ["status", "type", "year", "month", "employeeId", "search"]) {
+function buildFilters(query, timeZone, allowed = ["status", "type", "year", "month", "employeeId", "branchId", "departmentId", "search"]) {
   const and = [];
   const can = (key) => allowed.includes(key);
 
@@ -164,6 +164,8 @@ function buildFilters(query, timeZone, allowed = ["status", "type", "year", "mon
   }
 
   if (can("employeeId") && query.employeeId) and.push({ employeeId: String(query.employeeId) });
+  if (can("branchId") && query.branchId) and.push({ employee: { branchId: String(query.branchId) } });
+  if (can("departmentId") && query.departmentId) and.push({ employee: { departmentId: String(query.departmentId) } });
 
   if (can("search")) {
     // "Durai selvi" matches first + last name; each word may also match the employee code.

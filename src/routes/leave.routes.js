@@ -57,6 +57,8 @@ router.post(
   leaveController.adjustEmployeeLeaveGrant,
 );
 router.get("/eligibility", leaveController.getEligibility);
+// Week offs, holidays and company leave for the signed-in person's calendar.
+router.get("/calendar", leaveController.getDayOffCalendar);
 
 // Leave Requests (Employee)
 router.post(

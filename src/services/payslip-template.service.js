@@ -230,6 +230,14 @@ class PayslipTemplateService {
       customCss: data.customCss !== undefined ? data.customCss : existing?.customCss,
     };
 
+    // HTML with fixed sample text would give every employee the same name and salary.
+    if (data.customHtml !== undefined && payload.templateKey === "CUSTOM_HTML") {
+      const missing = ["employeeName", "netSalary"].filter((field) => !new RegExp(`\\{\\{\\s*${field}\\s*\\}\\}`).test(String(data.customHtml || "")));
+      if (missing.length) {
+        throw Object.assign(new Error(`The HTML needs ${missing.map((field) => `{{${field}}}`).join(" and ")} so each employee sees their own payslip.`), { statusCode: 400 });
+      }
+    }
+
     return await prisma.payslipTemplate.upsert({
       where: { organizationId },
       update: payload,

@@ -10,6 +10,7 @@ const whatsappService = require("./whatsapp.service");
 const fcmService = require("./firebase-messaging.service");
 const notificationDelivery = require("./notification-delivery.service");
 const policyService = require("./policy.service");
+const { BIRTHDAY_PREFIX, ANNIVERSARY_PREFIX, DISMISSED_AUTHOR, joinNames } = require("../utils/celebrationPosts");
 const { findActor, toActor } = require("../utils/notificationActor");
 const { pauseOverdueMinutes, overdueStage } = require("../utils/pauseAlerts");
 const { getLocalDateOnly, getLocalMidnightInstant, getLocalMinutesOfDay } = require("../utils/datetime");
@@ -966,21 +967,31 @@ class NotificationService {
 
   /**
    * Publish today's birthdays and work anniversaries as one-day company announcements.
-   * The scheduler is leader-locked, and the live announcement lookup makes this safe
-   * to retry after a restart without duplicating the same celebration.
+   * Rows are per person (the notice board groups them into one card per occasion), but
+   * everyone gets a single notification per occasion, however many people share the day.
+   * Every dashboard refresh calls this, so parallel calls for a company share one run.
    */
-  async sendDailyCelebrationAnnouncements(now = new Date(), organizationId = null) {
+  sendDailyCelebrationAnnouncements(now = new Date(), organizationId = null) {
+    const key = organizationId || "*";
+    this._celebrationRuns ??= new Map();
+    if (!this._celebrationRuns.has(key)) {
+      const run = this.publishCelebrations(now, organizationId).finally(() => this._celebrationRuns.delete(key));
+      this._celebrationRuns.set(key, run);
+    }
+    return this._celebrationRuns.get(key);
+  }
+
+  async publishCelebrations(now, organizationId) {
     // These announcements are generated for one calendar day only. Expiry is
     // also enforced by announcement.list(), but remove the rows so the board
     // does not retain stale generated celebrations for managers/admins.
     const cleaned = await prisma.announcement.deleteMany({
       where: {
         ...(organizationId ? { organizationId } : {}),
-        createdByUserId: null,
         expiresAt: { lte: now },
-        OR: [
-          { title: { startsWith: "Birthday today:" } },
-          { title: { startsWith: "Work anniversary today:" } },
+        AND: [
+          { OR: [{ createdByUserId: null }, { createdByUserId: DISMISSED_AUTHOR }] },
+          { OR: [{ title: { startsWith: BIRTHDAY_PREFIX } }, { title: { startsWith: ANNIVERSARY_PREFIX } }] },
         ],
       },
     });
@@ -999,6 +1010,7 @@ class NotificationService {
       const month = today.getUTCMonth() + 1;
       const day = today.getUTCDate();
       const year = today.getUTCFullYear();
+      const company = org.name || "the team";
 
       const employees = await prisma.employee.findMany({
         where: {
@@ -1010,26 +1022,39 @@ class NotificationService {
         select: { id: true, firstName: true, lastName: true, userId: true, dateOfBirth: true, dateOfJoining: true },
       });
 
+      const isToday = (date) => Boolean(date) && date.getUTCMonth() + 1 === month && date.getUTCDate() === day;
+      const birthdays = [];
+      const anniversaries = [];
       for (const employee of employees) {
         const name = `${employee.firstName || ""} ${employee.lastName || ""}`.trim() || "Team member";
-        const celebrations = [];
-        if (employee.dateOfBirth && employee.dateOfBirth.getUTCMonth() + 1 === month && employee.dateOfBirth.getUTCDate() === day) {
-          celebrations.push({
-            title: `Birthday today: ${name}`,
-            body: `Wishing ${name} a very happy birthday! Thank you for everything you bring to ${org.name || "the team"}.`,
+        if (isToday(employee.dateOfBirth)) {
+          birthdays.push({
+            name,
+            title: `${BIRTHDAY_PREFIX} ${name}`,
+            body: `Wishing ${name} a very happy birthday! Thank you for everything you bring to ${company}.`,
           });
         }
-        if (employee.dateOfJoining && employee.dateOfJoining.getUTCMonth() + 1 === month && employee.dateOfJoining.getUTCDate() === day) {
+        if (isToday(employee.dateOfJoining)) {
           const years = year - employee.dateOfJoining.getUTCFullYear();
           if (years >= 1) {
-            celebrations.push({
-              title: `Work anniversary today: ${name}`,
-              body: `Congratulations to ${name} on ${years} ${years === 1 ? "year" : "years"} with ${org.name || "the team"}!`,
+            anniversaries.push({
+              name,
+              title: `${ANNIVERSARY_PREFIX} ${name}`,
+              body: `Congratulations to ${name} on ${years} ${years === 1 ? "year" : "years"} with ${company}!`,
             });
           }
         }
+      }
 
-        for (const event of celebrations) {
+      const occasions = [
+        { events: birthdays, title: (n) => `${n} birthdays today`, message: (names) => `Wish ${joinNames(names)} a happy birthday!` },
+        { events: anniversaries, title: (n) => `${n} work anniversaries today`, message: (names) => `Congratulate ${joinNames(names)} on their work anniversaries!` },
+      ];
+
+      let users = null;
+      for (const occasion of occasions) {
+        const fresh = [];
+        for (const event of occasion.events) {
           const existing = await prisma.announcement.findFirst({
             where: { organizationId: org.id, title: event.title, expiresAt: { gt: now } },
             select: { id: true },
@@ -1046,24 +1071,22 @@ class NotificationService {
               createdByUserId: null,
             },
           });
-
-          const users = await prisma.user.findMany({
-            where: { organizationId: org.id, isActive: true },
-            select: { id: true },
-          });
-          if (users.length) {
-            const result = await notificationDelivery.createMany({
-              data: users.map((user) => ({
-                organizationId: org.id,
-                userId: user.id,
-                title: event.title,
-                message: event.body,
-                type: "CELEBRATION",
-              })),
-            });
-            sent += result.count || 0;
-          }
+          fresh.push(event);
         }
+        if (!fresh.length) continue;
+
+        users ??= await prisma.user.findMany({
+          where: { organizationId: org.id, isActive: true },
+          select: { id: true },
+        });
+        if (!users.length) continue;
+        const single = fresh.length === 1;
+        const title = single ? fresh[0].title : occasion.title(fresh.length);
+        const message = single ? fresh[0].body : occasion.message(fresh.map((event) => event.name));
+        const result = await notificationDelivery.createMany({
+          data: users.map((user) => ({ organizationId: org.id, userId: user.id, title, message, type: "CELEBRATION" })),
+        });
+        sent += result.count || 0;
       }
     }
     return { success: true, sentCount: sent, deletedCount: cleaned.count || 0 };

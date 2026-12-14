@@ -221,34 +221,42 @@ class ReportService {
       error.statusCode = 400;
       throw error;
     }
-    const timezone = await getOrgTimezone(organizationId);
-    const rows = await prisma.attendance.findMany({
-      where: {
-        organizationId,
-        date: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) },
-        OR: [{ breakMinutes: { gt: 0 } }, { lunchMinutes: { gt: 0 } }],
-      },
-      select: {
-        employeeId: true,
-        date: true,
-        branchId: true,
-        breakMinutes: true,
-        lunchMinutes: true,
-        events: {
-          where: { type: { in: ["BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END"] } },
-          select: { type: true, timestamp: true },
-          orderBy: { timestamp: "asc" },
+    const [timezone, policy, rows] = await Promise.all([
+      getOrgTimezone(organizationId),
+      prisma.attendancePolicy.findUnique({
+        where: { organizationId },
+        select: { breakGraceMinutes: true, lunchGraceMinutes: true },
+      }),
+      prisma.attendance.findMany({
+        where: {
+          organizationId,
+          date: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) },
+          OR: [{ breakMinutes: { gt: 0 } }, { lunchMinutes: { gt: 0 } }],
         },
-        branch: { select: { id: true, name: true } },
-        employee: { select: { firstName: true, lastName: true, employeeCode: true, branchId: true, branch: { select: { id: true, name: true } } } },
-        shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
-      },
-    });
+        select: {
+          employeeId: true,
+          date: true,
+          branchId: true,
+          breakMinutes: true,
+          lunchMinutes: true,
+          events: {
+            where: { type: { in: ["BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END"] } },
+            select: { type: true, timestamp: true },
+            orderBy: { timestamp: "asc" },
+          },
+          branch: { select: { id: true, name: true } },
+          employee: { select: { firstName: true, lastName: true, employeeCode: true, branchId: true, branch: { select: { id: true, name: true } } } },
+          shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
+        },
+      }),
+    ]);
+    const breakGraceMinutes = Number(policy?.breakGraceMinutes || 0);
+    const lunchGraceMinutes = Number(policy?.lunchGraceMinutes || 0);
     const byEmployee = new Map();
     for (const row of rows) {
-      const over = (used, allowed, included) => (included === false || !(allowed > 0) ? 0 : Math.max(0, (used || 0) - allowed));
-      const extraBreak = over(row.breakMinutes, row.shift?.breakMinutes, row.shift?.breakIncluded);
-      const extraLunch = over(row.lunchMinutes, row.shift?.lunchMinutes, row.shift?.lunchIncluded);
+      const over = (used, allowed, grace, included) => (included === false || !(allowed > 0) ? 0 : Math.max(0, (used || 0) - allowed - grace));
+      const extraBreak = over(row.breakMinutes, row.shift?.breakMinutes, breakGraceMinutes, row.shift?.breakIncluded);
+      const extraLunch = over(row.lunchMinutes, row.shift?.lunchMinutes, lunchGraceMinutes, row.shift?.lunchIncluded);
       if (!extraBreak && !extraLunch) continue;
       const open = { BREAK: null, LUNCH: null };
       const pauses = [];
@@ -290,16 +298,18 @@ class ReportService {
         branchName: attendanceBranch?.name || "No branch",
         breakMinutes: row.breakMinutes || 0,
         breakAllowanceMinutes: row.shift?.breakIncluded === false ? 0 : row.shift?.breakMinutes || 0,
+        breakGraceMinutes,
         extraBreakMinutes: extraBreak,
         lunchMinutes: row.lunchMinutes || 0,
         lunchAllowanceMinutes: row.shift?.lunchIncluded === false ? 0 : row.shift?.lunchMinutes || 0,
+        lunchGraceMinutes,
         extraLunchMinutes: extraLunch,
         pauses,
       });
       byEmployee.set(row.employeeId, item);
     }
     const data = [...byEmployee.values()].sort((a, b) => (b.extraBreakMinutes + b.extraLunchMinutes) - (a.extraBreakMinutes + a.extraLunchMinutes));
-    return { success: true, month: m, year: y, timezone, data };
+    return { success: true, month: m, year: y, timezone, breakGraceMinutes, lunchGraceMinutes, data };
   }
 
   async getMonthlyReport(organizationId, month, year) {
