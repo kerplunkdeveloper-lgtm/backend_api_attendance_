@@ -566,7 +566,7 @@ class OffboardingService {
       include: {
         employee: {
           include: {
-            user: { select: { id: true, email: true, role: true } },
+            user: { select: { id: true, email: true, role: true, avatarUrl: true, avatarStorageKey: true } },
             department: true,
             branch: true,
             shift: true,
@@ -601,6 +601,7 @@ class OffboardingService {
 
     return {
       ...exit,
+      employee: presentEmployeeImage(exit.employee),
       metrics: {
         totalClearances,
         clearedCount,
@@ -1122,9 +1123,10 @@ class OffboardingService {
       generatedDate: formatDateStr(new Date()),
       organization: {
         name: organization.name,
-        email: organization.email || "hr@workpulse.io",
-        phone: organization.phone || "+91 80 4000 0000",
-        address: organization.address || "Corporate Towers, High-Tech City, Bengaluru, KA 560100",
+        // Left blank when not set, so a letter never carries an invented contact.
+        email: organization.email || "",
+        phone: organization.phone || "",
+        address: organization.address || "",
         // A logo uploaded to S3 has no logoUrl, only a storage key; this maps it to the authenticated logo route.
         logoUrl: organizationLogoUrl(organization),
       },

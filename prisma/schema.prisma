@@ -392,6 +392,7 @@ model AttendancePolicy {
   payrollCycleStartDay          Int      @default(1) // Payroll period start day (1-31)
   payrollCycleEndDay            Int      @default(31) // Payroll period end day (1-31, 31 = last day of month)
   payrollDayBasis               String   @default("ACTUAL_DAYS") // ACTUAL_DAYS, FIXED_30, WORKING_DAYS
+  weeklyOffWorkMultiplier       Decimal  @default(1.0) @db.Decimal(3, 2) // Extra pay multiplier for recorded weekly-off work hours
   halfDayThresholdMinutes       Int      @default(240) // 4h = HALF_DAY trigger
   halfDaySalaryMode             String   @default("HALF_DAY_RATE") // HALF_DAY_RATE or PRO_RATA_HOURS
   maxLatesBeforeDeduction       Int      @default(3) // First N lates are free
@@ -1172,6 +1173,7 @@ model AttendanceEvent {
   attendanceId String
   type         AttendanceEventType
   timestamp    DateTime            @default(now())
+  method       String? // WEB, ADMIN, BIOMETRIC, or CARD_SCAN
 
   latitude     Decimal? @db.Decimal(10, 7)
   longitude    Decimal? @db.Decimal(10, 7)
@@ -1426,6 +1428,7 @@ model Payslip {
   otherAllowance           Decimal   @default(0) @db.Decimal(10, 2)
   allowancesTotal          Decimal   @db.Decimal(10, 2)
   overtimePay              Decimal   @db.Decimal(10, 2)
+  weeklyOffWorkPay         Decimal   @default(0) @db.Decimal(10, 2)
   travelAllowance          Decimal   @default(0) @db.Decimal(10, 2)
   overtimePayOverride      Decimal?  @db.Decimal(10, 2)
   overtimeAdjustmentNote   String?

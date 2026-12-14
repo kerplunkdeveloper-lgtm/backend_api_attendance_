@@ -139,7 +139,7 @@ async function generatePayslipPdf(details) {
     text(orgName, orgX, 22, { width: headerLeftW - (orgX - L), ellipsis: true });
 
     doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff");
-    const address = details.organization?.address || "Corporate Campus";
+    const address = details.organization?.address || "";
     // Allow up to two address lines, then place the tax id below whatever
     // height the address really used so the two can never overlap.
     const addrW = headerLeftW - (orgX - L);

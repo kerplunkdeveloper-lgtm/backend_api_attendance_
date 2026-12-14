@@ -139,6 +139,7 @@ async function ingestPunch({ apiKey, employeeCode, cardUid, cardId, badgeId, cre
   }
   const normalizedType = normalizeCredentialType(credentialType);
   const normalizedCard = normalizeCredentialValue(cardUid || cardId || badgeId || credentialValue, normalizedType);
+  const punchMethod = normalizedCard && normalizedType !== "BIOMETRIC_USER_ID" ? "CARD_SCAN" : "BIOMETRIC";
   const employee = normalizedCard
     ? (await prisma.biometricCredential.findFirst({
         where: { organizationId: device.organizationId, credentialType: normalizedType, cardUid: normalizedCard, isActive: true, employee: { deletedAt: null, status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } } },
@@ -170,6 +171,7 @@ async function ingestPunch({ apiKey, employeeCode, cardUid, cardId, badgeId, cre
     if (previous) {
       return {
         punch: previous.type === "CHECK_OUT" ? "OUT" : "IN",
+        method: previous.method || punchMethod,
         attendance: previous.attendance,
         deviceId: device.id,
         duplicate: true,
@@ -207,17 +209,18 @@ async function ingestPunch({ apiKey, employeeCode, cardUid, cardId, badgeId, cre
     actorRole: "COMPANY_ADMIN",
     skipGeofence: true,
     source: "BIOMETRIC",
+    punchMethod,
     workMode: "OFFICE",
     clientEventId: normalizedEvent,
   };
 
   if (type === "OUT") {
     const updated = await attendanceService.checkOut(punchArgs);
-    return { punch: "OUT", attendance: updated.attendance || updated, deviceId: device.id };
+    return { punch: "OUT", method: punchMethod, attendance: updated.attendance || updated, deviceId: device.id };
   }
 
   const created = await attendanceService.checkIn(punchArgs);
-  return { punch: "IN", attendance: created.attendance || created, deviceId: device.id };
+  return { punch: "IN", method: punchMethod, attendance: created.attendance || created, deviceId: device.id };
 }
 
 module.exports = { createDevice, listDevices, revokeDevice, listCredentials, assignCard, removeCard, ingestPunch };

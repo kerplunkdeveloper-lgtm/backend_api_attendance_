@@ -139,6 +139,7 @@ class StatutoryController {
         req.query.month,
         req.query.year,
         req.user.id,
+        { branchId: req.query.branchId, departmentId: req.query.departmentId },
       );
       return sendFile(res, file);
     } catch (err) { return sendControllerError(res, err); }
@@ -151,6 +152,7 @@ class StatutoryController {
         req.query.month,
         req.query.year,
         req.user.id,
+        { branchId: req.query.branchId, departmentId: req.query.departmentId },
       );
       return sendFile(res, file);
     } catch (err) { return sendControllerError(res, err); }
@@ -180,6 +182,7 @@ class StatutoryController {
         req.query.month,
         req.query.year,
         req.user.id,
+        { branchId: req.query.branchId, departmentId: req.query.departmentId },
       );
       return sendFile(res, file);
     } catch (err) { return sendControllerError(res, err); }

@@ -1,4 +1,5 @@
 const leaveService = require("../services/leave.service");
+const leaveCalendarService = require("../services/leave-calendar.service");
 const { paginated, fail } = require("../utils/response");
 
 class LeaveController {
@@ -117,6 +118,13 @@ class LeaveController {
         req.user.organizationId,
       );
       return res.status(200).json({ success: true, data: result });
+    } catch (err) { return fail(res, err); }
+  }
+
+  async getDayOffCalendar(req, res) {
+    try {
+      const data = await leaveCalendarService.getDayOffCalendar(req.user.organizationId, req.user.id, req.query);
+      return res.status(200).json({ success: true, data });
     } catch (err) { return fail(res, err); }
   }
 

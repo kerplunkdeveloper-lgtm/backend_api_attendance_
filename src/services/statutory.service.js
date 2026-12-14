@@ -219,7 +219,7 @@ async function monthlyTdsForEmployee(organizationId, employeeId) {
   }
 }
 
-async function listPayslipsForMonth(organizationId, month, year) {
+async function listPayslipsForMonth(organizationId, month, year, scope = {}) {
   const m = Number(month);
   const y = Number(year);
   if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2100) {
@@ -227,8 +227,16 @@ async function listPayslipsForMonth(organizationId, month, year) {
     err.statusCode = 400;
     throw err;
   }
+  const employee = {};
+  if (scope.branchId) employee.branchId = String(scope.branchId);
+  if (scope.departmentId) employee.departmentId = String(scope.departmentId);
   return prisma.payslip.findMany({
-    where: { organizationId, month: Number(month), year: Number(year) },
+    where: {
+      organizationId,
+      month: Number(month),
+      year: Number(year),
+      ...(Object.keys(employee).length ? { employee } : {}),
+    },
     include: {
       employee: {
         select: {
@@ -265,8 +273,8 @@ async function saveExport(organizationId, userId, type, month, year, fileName, c
   });
 }
 
-async function exportPfEcr(organizationId, month, year, userId) {
-  const slips = await listPayslipsForMonth(organizationId, month, year);
+async function exportPfEcr(organizationId, month, year, userId, scope) {
+  const slips = await listPayslipsForMonth(organizationId, month, year, scope);
   const lines = slips.map((p) => {
     const e = p.employee;
     const name = `${e.firstName} ${e.lastName || ""}`.trim().replace(/#/g, " ");
@@ -297,8 +305,8 @@ async function exportPfEcr(organizationId, month, year, userId) {
   return { fileName, content, mimeType: "text/plain", rowCount: slips.length, id: saved.id };
 }
 
-async function exportEsi(organizationId, month, year, userId) {
-  const allSlips = await listPayslipsForMonth(organizationId, month, year);
+async function exportEsi(organizationId, month, year, userId, scope) {
+  const allSlips = await listPayslipsForMonth(organizationId, month, year, scope);
   // Above the wage ceiling an employee is outside ESI: no deduction, so no employer share either.
   const slips = allSlips.filter((p) => num(p.esiDeduction) > 0);
   const headers = ["IP Number", "Name", "Employee Code", "Days", "Wages", "Employee ESI", "Employer ESI"];
@@ -321,8 +329,8 @@ async function exportEsi(organizationId, month, year, userId) {
   return { fileName, content, mimeType: "text/csv", rowCount: rows.length, id: saved.id };
 }
 
-async function exportNeft(organizationId, month, year, userId) {
-  const slips = await listPayslipsForMonth(organizationId, month, year);
+async function exportNeft(organizationId, month, year, userId, scope) {
+  const slips = await listPayslipsForMonth(organizationId, month, year, scope);
   const headers = ["Beneficiary Name", "Account Number", "IFSC", "Bank", "Amount", "Employee Code", "Particulars"];
   const rows = slips.map((p) => {
     const e = p.employee;
