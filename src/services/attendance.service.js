@@ -1880,16 +1880,16 @@ const weekdayName = (at, timezone) => new Intl.DateTimeFormat("en-IN", { weekday
  */
 const getDayOff = async (organizationId, employee, at = new Date()) => {
   const timezone = await getOrgTimezone(organizationId);
-  const date = typeof at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(at)
+  const dateKey = typeof at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(at)
     ? at
-    : getLocalDateOnly(at, timezone);
-  const dateOnly = new Date(`${date}T00:00:00.000Z`);
+    : getLocalDateOnly(at, timezone).toISOString().slice(0, 10);
+  const dateOnly = new Date(`${dateKey}T00:00:00.000Z`);
   const off = await findDayOff(organizationId, employee, dateOnly);
-  if (off) return { ...off, date };
-  const shift = await resolveShift(employee, organizationId, date);
-  if (shift && !isWorkingDay(shift, date, timezone)) {
+  if (off) return { ...off, date: dateOnly };
+  const shift = await resolveShift(employee, organizationId, dateKey);
+  if (shift && !isWorkingDay(shift, dateKey, timezone)) {
     const day = new Intl.DateTimeFormat("en-IN", { weekday: "long", timeZone: "UTC" }).format(dateOnly);
-    return { kind: "WEEK_OFF", title: day, reason: null, isPaid: true, date };
+    return { kind: "WEEK_OFF", title: day, reason: null, isPaid: true, date: dateOnly };
   }
   return null;
 };

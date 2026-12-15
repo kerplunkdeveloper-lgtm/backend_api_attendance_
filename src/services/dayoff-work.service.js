@@ -69,14 +69,15 @@ class DayOffWorkService {
     if (!employee) throw fail("Active employee profile not found", 404);
 
     const today = await getOrgDateOnly(organizationId, new Date());
-    if (requestedDateKey && requestedDateKey < today) throw fail("Full-day OT requests must be for today or a future date.");
+    const todayKey = dateKey(today);
+    if (requestedDateKey && requestedDateKey < todayKey) throw fail("Full-day OT requests must be for today or a future date.");
     const dayOff = await getDayOff(organizationId, employee, requestedDateKey || new Date());
     if (!dayOff) {
       throw fail(requestedDateKey
         ? "Full-day OT requests are only for a weekly off, holiday or company leave. Use Request Overtime for extra hours after a regular shift."
         : "Today is a normal working day. You can punch in directly.");
     }
-    date = date || new Date(`${dayOff.date || today}T00:00:00.000Z`);
+    date = date || (dayOff.date instanceof Date ? dayOff.date : new Date(`${dayOff.date || todayKey}T00:00:00.000Z`));
 
     const existing = await prisma.dayOffWorkRequest.findFirst({ where: { employeeId: employee.id, date } });
     if (existing?.status === "PENDING") throw fail("Your request is already waiting for approval.", 409);
@@ -143,7 +144,8 @@ class DayOffWorkService {
     // calendar date. Once that date has ended, the reviewer must use an
     // attendance correction workflow instead of approving a stale request.
     const today = await getOrgDateOnly(organizationId, new Date());
-    const approvalWindowClosed = (date) => dateKey(date) < today;
+    const todayKey = dateKey(today);
+    const approvalWindowClosed = (date) => dateKey(date) < todayKey;
     const enrichedRecords = records.map((record) => ({
       ...record,
       approvalWindowClosed: record.status === "PENDING" && approvalWindowClosed(record.date),
@@ -170,7 +172,7 @@ class DayOffWorkService {
 
     if (status === "APPROVED") {
       const today = await getOrgDateOnly(organizationId, new Date());
-      if (dateKey(request.date) < today) {
+      if (dateKey(request.date) < dateKey(today)) {
         throw fail(
           `This request is for ${dateLabel(request.date)}, and that workday has ended. It cannot be approved now. Ask the employee to submit an attendance correction if they worked.`,
           409,

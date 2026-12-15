@@ -736,7 +736,7 @@ class PayrollService {
       const key = toIsoKey(session.attendance.date);
       approvedOvertimeByKey.set(key, Number(approvedOvertimeByKey.get(key) || 0) + Number(session.approvedMinutes ?? session.requestedMinutes ?? 0));
     }
-    const approvedDayOffWork = await prisma.dayOffWorkRequest.findMany({
+    const approvedDayOffWork = await safeOptionalFindMany(prisma.dayOffWorkRequest, {
       where: {
         organizationId,
         employeeId,
