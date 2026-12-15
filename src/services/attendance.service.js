@@ -310,7 +310,7 @@ const resolveEmployee = async (userId, employeeId, organizationId, actorRole = n
 const resolveShift = async (employee, organizationId, date) => {
   const dateKey = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
     ? date
-    : await getOrgDateOnly(organizationId, date);
+    : (await getOrgDateOnly(organizationId, date)).toISOString().slice(0, 10);
   const dateOnly = new Date(`${dateKey}T00:00:00.000Z`);
 
   // 1. Check per-day shift override
