@@ -398,8 +398,18 @@ class OvertimeService {
       error.statusCode = 400;
       throw error;
     }
-    const requestCreatedDate = await getOrgDateOnly(organizationId, new Date(request.createdAt));
-    const pastPunchBasedRequest = Boolean(request.plannedDate && request.plannedStartTime && new Date(request.plannedDate) < requestCreatedDate);
+    const requestCreatedAt = request.createdAt ? new Date(request.createdAt) : null;
+    const requestCreatedDate = requestCreatedAt && !Number.isNaN(requestCreatedAt.getTime())
+      ? await getOrgDateOnly(organizationId, requestCreatedAt)
+      : null;
+    const plannedDate = request.plannedDate ? new Date(request.plannedDate) : null;
+    const pastPunchBasedRequest = Boolean(
+      requestCreatedDate
+      && plannedDate
+      && !Number.isNaN(plannedDate.getTime())
+      && request.plannedStartTime
+      && plannedDate < requestCreatedDate
+    );
     if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn && !pastPunchBasedRequest) {
       const timezone = await getOrgTimezone(organizationId);
       const windowEnd = parseTimeToMinutes(request.plannedEndTime);
