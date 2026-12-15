@@ -23,6 +23,8 @@ const describeChange = (before, after, timeZone) => {
     `Status ${before?.status || "—"} → ${after?.status || "—"}`,
     `In ${time(before?.checkIn)} → ${time(after?.checkIn)}`,
     `Out ${time(before?.checkOut)} → ${time(after?.checkOut)}`,
+    `Break ${Number(before?.breakMinutes || 0)} → ${Number(after?.breakMinutes || 0)} min`,
+    `Lunch ${Number(before?.lunchMinutes || 0)} → ${Number(after?.lunchMinutes || 0)} min`,
   ].join(" · ");
 };
 

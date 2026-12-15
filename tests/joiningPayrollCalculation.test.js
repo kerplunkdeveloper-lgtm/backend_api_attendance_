@@ -11,6 +11,10 @@ mockPrisma({
   employee: { findFirst: async () => ({
     id: "employee", dateOfJoining: attendance[0].date,
     salaryStructure: { baseSalary: 40000, hra: 3000, overtimeRate: 1.5, pf: 500 },
+    // This test focuses on joining-date proration and overtime. Treat every
+    // fixture day as a scheduled workday so Sundays don't add separate
+    // weekly-off work pay to the gross salary assertion.
+    shift: { workingDays: "0,1,2,3,4,5,6" },
   }) },
   attendance: { findMany: async () => attendance },
   expenseClaim: { findMany: async () => [{ amount: 100 }] },
