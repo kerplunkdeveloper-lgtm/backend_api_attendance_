@@ -14,6 +14,11 @@ const PENDING_REVIEW_STATUSES = ["RESIGNED", "UNDER_HR_REVIEW"];
 const ACTIVE_NOTICE_STATUSES = ["NOTICE_PERIOD", "CLEARANCE_IN_PROGRESS", "SETTLEMENT_CALCULATED"];
 
 const httpError = (message, statusCode) => Object.assign(new Error(message), { statusCode });
+const notifyExitEmployee = (details) => {
+  void notificationService.createNotification(details).catch((error) => {
+    console.warn("[Offboarding] Could not notify employee:", error.message);
+  });
+};
 
 // Standard Departmental Clearances Checklist
 const DEFAULT_CLEARANCE_TEMPLATES = [
@@ -346,7 +351,7 @@ class OffboardingService {
       });
 
       if (exit.employee?.user?.id) {
-        await notificationService.createNotification({
+        notifyExitEmployee({
           organizationId,
           userId: exit.employee.user.id,
           title: "Resignation Request Rejected",
@@ -386,7 +391,7 @@ class OffboardingService {
 
     if (exit.employee?.user?.id) {
       const lwdStr = approvedLwd.toISOString().split("T")[0];
-      await notificationService.createNotification({
+      notifyExitEmployee({
         organizationId,
         userId: exit.employee.user.id,
         title: "Resignation Accepted - Notice Period Active",

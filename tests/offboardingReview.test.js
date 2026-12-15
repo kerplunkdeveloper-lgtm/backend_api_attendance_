@@ -1,17 +1,32 @@
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { mockPrisma, stubSideEffects } = require("./helpers/mockPrisma");
+stubSideEffects();
+const notificationService = require("../src/services/notification.service");
 
 let currentExit = null;
 
-stubSideEffects();
 mockPrisma({
   employeeExit: {
     findFirst: async () => currentExit,
+    update: async ({ data }) => {
+      currentExit = { ...currentExit, ...data };
+      return currentExit;
+    },
   },
+  employee: { update: async () => ({}) },
   employeeClearance: {
     findFirst: async () => ({ id: "clearance-1", exitId: "exit-1", remarks: null }),
   },
+  $transaction: async (callback) => callback({
+    employeeExit: {
+      update: async ({ data }) => {
+        currentExit = { ...currentExit, ...data };
+        return currentExit;
+      },
+    },
+    employee: { update: async () => ({}) },
+  }),
 });
 
 const offboardingService = require("../src/services/offboarding.service");
@@ -28,6 +43,7 @@ const exitWith = (overrides = {}) => ({
   hrNotes: null,
   preferredLastWorkingDate: new Date("2026-11-07T00:00:00Z"),
   noticePeriodDays: 30,
+  clearances: [],
   employee: {
     id: "emp-1",
     userId: "user-emp",
@@ -41,6 +57,7 @@ const exitWith = (overrides = {}) => ({
 
 describe("resignation review workflow", () => {
   beforeEach(() => {
+    notificationService.createNotification = async () => ({});
     currentExit = exitWith();
   });
 
@@ -94,6 +111,22 @@ describe("resignation review workflow", () => {
       () => offboardingService.reviewResignation("org-1", "exit-1", { action: "ACCEPT" }, admin),
       (e) => e.statusCode === 400,
     );
+  });
+
+  it("approves the resignation even when the employee notification fails", async () => {
+    notificationService.createNotification = async () => {
+      throw new Error("notification store temporarily unavailable");
+    };
+
+    const result = await offboardingService.reviewResignation(
+      "org-1",
+      "exit-1",
+      { action: "APPROVE", approvedLastWorkingDate: "2026-12-07", noticePeriodDays: 30 },
+      admin,
+    );
+
+    assert.equal(result.status, "NOTICE_PERIOD");
+    assert.equal(currentExit.status, "NOTICE_PERIOD");
   });
 });
 
