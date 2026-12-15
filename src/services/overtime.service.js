@@ -178,10 +178,9 @@ class OvertimeService {
         throw error;
       }
       const today = await getOrgDateOnly(organizationId, new Date());
-      const yesterday = new Date(today);
-      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-      if (dateOnly < yesterday) {
-        const error = new Error("Only yesterday's OT can be submitted late. Older dates must be reviewed by HR.");
+      const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+      if (dateOnly < monthStart) {
+        const error = new Error("Only overtime from this month can be submitted late. Older dates must be reviewed by HR.");
         error.statusCode = 400;
         error.code = "PAST_OVERTIME_DATE";
         throw error;
@@ -206,7 +205,7 @@ class OvertimeService {
       }
       const retrospective = dateOnly < today;
       if (retrospective && (!attendance?.checkIn || !attendance?.checkOut)) {
-        const error = new Error("Yesterday's OT request needs a completed attendance record with both punches.");
+        const error = new Error("A past OT request needs a completed attendance record with both punches.");
         error.statusCode = 400;
         throw error;
       }
@@ -300,8 +299,9 @@ class OvertimeService {
       throw error;
     }
     const today = await getOrgDateOnly(organizationId, new Date());
-    if (attendance.date < today) {
-      const error = new Error("Past overtime dates are not allowed. Overtime must be requested on the same day.");
+    const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+    if (attendance.date < monthStart) {
+      const error = new Error("Only overtime from this month can be submitted late. Older dates must be reviewed by HR.");
       error.statusCode = 400;
       error.code = "PAST_OVERTIME_DATE";
       throw error;
@@ -398,8 +398,18 @@ class OvertimeService {
       error.statusCode = 400;
       throw error;
     }
-    const requestCreatedDate = await getOrgDateOnly(organizationId, new Date(request.createdAt));
-    const pastPunchBasedRequest = Boolean(request.plannedDate && request.plannedStartTime && new Date(request.plannedDate) < requestCreatedDate);
+    const requestCreatedAt = request.createdAt ? new Date(request.createdAt) : null;
+    const requestCreatedDate = requestCreatedAt && !Number.isNaN(requestCreatedAt.getTime())
+      ? await getOrgDateOnly(organizationId, requestCreatedAt)
+      : null;
+    const plannedDate = request.plannedDate ? new Date(request.plannedDate) : null;
+    const pastPunchBasedRequest = Boolean(
+      requestCreatedDate
+      && plannedDate
+      && !Number.isNaN(plannedDate.getTime())
+      && request.plannedStartTime
+      && plannedDate < requestCreatedDate
+    );
     if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn && !pastPunchBasedRequest) {
       const timezone = await getOrgTimezone(organizationId);
       const windowEnd = parseTimeToMinutes(request.plannedEndTime);
