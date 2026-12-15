@@ -3018,5 +3018,6 @@ module.exports = {
   resolveShift,
   findOpenAttendance,
   getPolicy,
+  getLateGraceMinutes,
   syncOfflinePunches,
 };

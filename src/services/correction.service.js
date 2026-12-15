@@ -2,7 +2,7 @@ const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain")
 const prisma = require("../config/database");
 const { parsePagination } = require("../utils/pagination");
 const { evaluateAttendanceAgainstShift, calculateLateMinutes } = require("../utils/shiftCalculator");
-const { getOrgDateOnly, getOrgTimezone, resolveShift } = require("./attendance.service");
+const { getOrgDateOnly, getOrgTimezone, resolveShift, getPolicy, getLateGraceMinutes } = require("./attendance.service");
 const { DEFAULT_TIMEZONE, isOvernightShift } = require("../utils/datetime");
 const notificationService = require("./notification.service");
 const auditService = require("./audit.service");
@@ -54,12 +54,26 @@ const assertPayrollMonthUnlocked = async (organizationId, date) => {
   }
 };
 
+// Statuses that follow from the recorded times. Anything else (half day, WFH,
+// leave, holiday) is a decision someone made and survives a duration change.
+const TIME_DERIVED_STATUSES = ["PRESENT", "LATE", "SHORT_HOURS"];
+
+const minutesBetween = (from, to) => Math.floor((new Date(to).getTime() - new Date(from).getTime()) / 60000);
+
+const badRequest = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+
+const assertPausesFit = (checkIn, checkOut, breakMinutes, lunchMinutes) => {
+  if (breakMinutes + lunchMinutes > minutesBetween(checkIn, checkOut)) {
+    throw badRequest("Break and lunch together cannot be longer than the time between punch-in and punch-out");
+  }
+};
+
 class CorrectionService {
   /**
    * Submit an attendance regularization/correction request
    */
   async createCorrectionRequest(userId, organizationId, data) {
-    const { date, requestedCheckIn, requestedCheckOut, reason, attendanceId } = data;
+    const { date, requestedCheckIn, requestedCheckOut, requestedBreakMinutes, requestedLunchMinutes, reason, attendanceId } = data;
 
     if (!date || !String(reason || "").trim()) {
       const error = new Error("Date and reason are required for attendance correction");
@@ -76,6 +90,18 @@ class CorrectionService {
 
     const checkIn = parseRequestedTimestamp(requestedCheckIn, "requestedCheckIn");
     let checkOut = parseRequestedTimestamp(requestedCheckOut, "requestedCheckOut");
+    const parsePauseMinutes = (value, name) => {
+      if (value === undefined || value === null || value === "") return null;
+      const minutes = Number(value);
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
+        const error = new Error(`${name} must be a whole number from 0 to 1440`);
+        error.statusCode = 400;
+        throw error;
+      }
+      return minutes;
+    };
+    const breakMinutes = parsePauseMinutes(requestedBreakMinutes, "Break minutes");
+    const lunchMinutes = parsePauseMinutes(requestedLunchMinutes, "Lunch minutes");
 
     const employee = await prisma.employee.findFirst({
       where: { userId, organizationId },
@@ -92,28 +118,16 @@ class CorrectionService {
     const dayPrefix = typeof date === "string" ? date.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] : null;
     const targetDate = dayPrefix ? new Date(`${dayPrefix}T00:00:00.000Z`) : await getOrgDateOnly(organizationId, submittedDate);
 
-    // A time-only correction form cannot carry the next calendar date. For a
-    // flexible or overnight shift, an out time earlier than the in time is
-    // therefore normalized to the following day.
-    if (checkIn && checkOut && checkOut.getTime() <= checkIn.getTime()) {
-      let shift = employee.shift || null;
-      if (!shift && prisma.shiftOverride?.findUnique && prisma.shift?.findFirst) {
-        shift = await resolveShift(employee, organizationId, targetDate);
-      }
-      if (shift?.flexiblePunching || isOvernightShift(shift)) {
-        checkOut = new Date(checkOut.getTime() + 24 * 60 * 60 * 1000);
-      }
-    }
-
     // Corrections opened from the employee dashboard must target the employee's
     // own completed attendance record. This prevents an unfinished Shoot Out or
     // a mismatched day from entering the HR/admin approval queue.
+    let targetAttendance = null;
     if (attendanceId && typeof prisma.attendance?.findFirst === "function") {
-      const attendance = await prisma.attendance.findFirst({
+      targetAttendance = await prisma.attendance.findFirst({
         where: { id: attendanceId, employeeId: employee.id, organizationId, date: targetDate },
-        select: { id: true, checkIn: true, checkOut: true },
+        select: { id: true, checkIn: true, checkOut: true, breakMinutes: true, lunchMinutes: true },
       });
-      if (!attendance) {
+      if (!targetAttendance) {
         const error = new Error("The selected attendance record was not found for this employee and date");
         error.statusCode = 404;
         throw error;
@@ -122,10 +136,34 @@ class CorrectionService {
       // Only block an in-progress session today, which the employee can still
       // finish by punching out normally.
       const todayForSession = await getOrgDateOnly(organizationId, new Date());
-      if (attendance.checkIn && !attendance.checkOut && targetDate.getTime() === todayForSession.getTime()) {
+      if (targetAttendance.checkIn && !targetAttendance.checkOut && targetDate.getTime() === todayForSession.getTime()) {
         const error = new Error("You are still punched in. Punch out first, or request a correction tomorrow if you forgot.");
         error.statusCode = 400;
         throw error;
+      }
+    }
+
+    // A time-only correction form cannot carry the next calendar date. For a
+    // flexible or overnight shift, an out time earlier than the in time is
+    // therefore normalized to the following day.
+    const effectiveCheckIn = checkIn || targetAttendance?.checkIn || null;
+    let effectiveCheckOut = checkOut || targetAttendance?.checkOut || null;
+    if (checkOut && effectiveCheckIn && checkOut.getTime() <= new Date(effectiveCheckIn).getTime()) {
+      let shift = employee.shift || null;
+      if (!shift && prisma.shiftOverride?.findUnique && prisma.shift?.findFirst) {
+        shift = await resolveShift(employee, organizationId, targetDate);
+      }
+      if (employee.flexiblePunching || shift?.flexiblePunching || isOvernightShift(shift)) {
+        checkOut = new Date(checkOut.getTime() + 24 * 60 * 60 * 1000);
+        effectiveCheckOut = checkOut;
+      }
+    }
+
+    const pauseRequested = breakMinutes !== null || lunchMinutes !== null;
+    if (pauseRequested) {
+      if (!targetAttendance) throw badRequest("Break time corrections must be linked to an existing attendance record");
+      if (!effectiveCheckIn || !effectiveCheckOut) {
+        throw badRequest("Break time can only be corrected after both punch-in and punch-out are recorded or included in this request");
       }
     }
 
@@ -135,15 +173,21 @@ class CorrectionService {
       error.statusCode = 400;
       throw error;
     }
-    if (!checkIn && !checkOut) {
-      const error = new Error("Enter the corrected punch-in time, punch-out time, or both");
+    if (!checkIn && !checkOut && breakMinutes === null && lunchMinutes === null) {
+      const error = new Error("Enter a corrected punch time or break/lunch duration");
       error.statusCode = 400;
       throw error;
     }
-    if (checkIn && checkOut && checkOut.getTime() <= checkIn.getTime()) {
-      const error = new Error("Punch-out time must be after punch-in time");
-      error.statusCode = 400;
-      throw error;
+    if ((checkIn || checkOut) && effectiveCheckIn && effectiveCheckOut && new Date(effectiveCheckOut).getTime() <= new Date(effectiveCheckIn).getTime()) {
+      throw badRequest("Punch-out time must be after punch-in time");
+    }
+    if (pauseRequested) {
+      assertPausesFit(
+        effectiveCheckIn,
+        effectiveCheckOut,
+        breakMinutes ?? Number(targetAttendance.breakMinutes || 0),
+        lunchMinutes ?? Number(targetAttendance.lunchMinutes || 0),
+      );
     }
     await assertPayrollMonthUnlocked(organizationId, targetDate);
 
@@ -170,6 +214,8 @@ class CorrectionService {
         date: targetDate,
         requestedCheckIn: checkIn,
         requestedCheckOut: checkOut,
+        requestedBreakMinutes: breakMinutes,
+        requestedLunchMinutes: lunchMinutes,
         reason: String(reason).trim(),
         status: "PENDING",
       },
@@ -192,12 +238,16 @@ class CorrectionService {
       : outTimeStr
       ? `(Check-out: ${outTimeStr})`
       : "";
+    const pausesPart = [
+      breakMinutes !== null ? `Break: ${breakMinutes} min` : null,
+      lunchMinutes !== null ? `Lunch: ${lunchMinutes} min` : null,
+    ].filter(Boolean).join(", ");
 
     void notificationService.notifyReviewersOfRequest({
       organizationId,
       employeeId: employee.id,
       title: "Attendance Correction Request",
-      summary: `requested attendance correction for ${targetDate.toISOString().slice(0, 10)} ${timesPart}. Reason: ${String(reason).trim().slice(0, 120)}`,
+      summary: `requested attendance correction for ${targetDate.toISOString().slice(0, 10)} ${[timesPart, pausesPart && `(${pausesPart})`].filter(Boolean).join(" ")}. Reason: ${String(reason).trim().slice(0, 120)}`,
       type: "APPROVAL",
     });
 
@@ -317,7 +367,7 @@ class CorrectionService {
 
     // Read before the approval overwrites it, so the log can show old → new.
     const previous = status === "APPROVED" && prisma.attendance?.findFirst
-      ? await prisma.attendance.findFirst({ where: { organizationId, employeeId: correction.employeeId, date: correction.date }, select: { status: true, checkIn: true, checkOut: true } })
+      ? await prisma.attendance.findFirst({ where: { organizationId, employeeId: correction.employeeId, date: correction.date }, select: { status: true, checkIn: true, checkOut: true, breakMinutes: true, lunchMinutes: true, workingMinutes: true, lateMinutes: true, earlyMinutes: true, overtimeMinutes: true } })
       : null;
 
     const reviewed = await prisma.$transaction(async (tx) => {
@@ -326,8 +376,36 @@ class CorrectionService {
         const employee = correction.employee;
         const shift = await resolveShift(employee, organizationId, correction.date);
 
-        const checkIn = correction.requestedCheckIn;
-        const checkOut = correction.requestedCheckOut;
+        const pauseRequested = correction.requestedBreakMinutes != null || correction.requestedLunchMinutes != null;
+        const punchRequested = Boolean(correction.requestedCheckIn || correction.requestedCheckOut);
+        // A break-only request relies on the recorded punches still being there.
+        if (pauseRequested && !punchRequested && !(previous?.checkIn && previous?.checkOut)) {
+          throw badRequest("The attendance record no longer has both punches, so this break correction cannot be applied. Reject it and ask for a new request.", 409);
+        }
+
+        const checkIn = correction.requestedCheckIn || previous?.checkIn || null;
+        let checkOut = correction.requestedCheckOut || previous?.checkOut || null;
+        const breakMinutes = correction.requestedBreakMinutes ?? previous?.breakMinutes ?? 0;
+        const lunchMinutes = correction.requestedLunchMinutes ?? previous?.lunchMinutes ?? 0;
+        const flexiblePunching = Boolean(employee?.flexiblePunching || shift?.flexiblePunching);
+
+        if (punchRequested && checkIn && checkOut && new Date(checkOut).getTime() <= new Date(checkIn).getTime()) {
+          if (!flexiblePunching && !isOvernightShift(shift)) throw badRequest("Punch-out time must be after punch-in time");
+          checkOut = new Date(new Date(checkOut).getTime() + 24 * 60 * 60 * 1000);
+        }
+        if (pauseRequested && checkIn && checkOut) assertPausesFit(checkIn, checkOut, breakMinutes, lunchMinutes);
+
+        // Same timezone, late-grace rule and half-day threshold as a normal punch-out.
+        const timeZone = await getOrgTimezone(organizationId);
+        const metrics = shift && checkIn && checkOut
+          ? evaluateAttendanceAgainstShift(
+              { ...shift, flexiblePunching, graceMinutes: await getLateGraceMinutes(organizationId, shift.graceMinutes) },
+              checkIn,
+              checkOut,
+              breakMinutes,
+              { timeZone, lunchMinutes, halfDayThresholdMinutes: (await getPolicy(organizationId)).halfDayThresholdMinutes },
+            )
+          : null;
 
         let workingMinutes = 0;
         let lateMinutes = 0;
@@ -335,17 +413,32 @@ class CorrectionService {
         let overtimeMinutes = 0;
         let attendanceStatus = "PRESENT";
 
-        const flexiblePunching = Boolean(employee?.flexiblePunching || shift?.flexiblePunching);
-        if (shift && checkIn && checkOut) {
-          const metrics = evaluateAttendanceAgainstShift({ ...shift, flexiblePunching }, checkIn, checkOut);
+        if (pauseRequested && !punchRequested) {
+          // The punches did not move, so late/early (including any waiver) and
+          // explicit statuses stay as recorded; only the durations change.
+          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes);
+          lateMinutes = Number(previous.lateMinutes || 0);
+          earlyMinutes = Number(previous.earlyMinutes || 0);
+          // On a rest day or holiday every worked minute was booked as overtime.
+          const allOvertime = Number(previous.workingMinutes) > 0 && previous.overtimeMinutes === previous.workingMinutes;
+          overtimeMinutes = allOvertime
+            ? workingMinutes
+            : metrics ? metrics.overtimeMinutes : Math.max(0, workingMinutes - 480);
+          attendanceStatus = previous.status;
+          if (metrics && !allOvertime && TIME_DERIVED_STATUSES.includes(previous.status)) {
+            attendanceStatus = metrics.status === "SHORT_HOURS" ? "SHORT_HOURS" : lateMinutes > 0 ? "LATE" : "PRESENT";
+          }
+        } else if (metrics) {
           workingMinutes = metrics.workingMinutes;
           lateMinutes = metrics.lateMinutes;
           earlyMinutes = metrics.earlyMinutes;
           overtimeMinutes = metrics.overtimeMinutes;
           attendanceStatus = metrics.status;
         } else if (shift && checkIn && !flexiblePunching) {
-          lateMinutes = calculateLateMinutes(shift.startTime, shift.graceMinutes, checkIn);
+          lateMinutes = calculateLateMinutes(shift.startTime, shift.graceMinutes, checkIn, timeZone);
           attendanceStatus = lateMinutes > 0 ? "LATE" : "PRESENT";
+        } else if (checkIn && checkOut) {
+          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes);
         }
 
         const attendance = await tx.attendance.upsert({
@@ -362,6 +455,8 @@ class CorrectionService {
             lateMinutes,
             earlyMinutes,
             overtimeMinutes,
+            breakMinutes,
+            lunchMinutes,
             status: attendanceStatus,
           },
           create: {
@@ -376,6 +471,8 @@ class CorrectionService {
             lateMinutes,
             earlyMinutes,
             overtimeMinutes,
+            breakMinutes,
+            lunchMinutes,
             status: attendanceStatus,
           },
         });
@@ -426,7 +523,7 @@ class CorrectionService {
           userId: correction.employee.userId,
           title: `Regularization ${status.toLowerCase()}`,
           message:
-            `Your punch correction for ${correction.date.toISOString().slice(0, 10)} was ${status.toLowerCase()}.` +
+            `Your attendance correction for ${correction.date.toISOString().slice(0, 10)} was ${status.toLowerCase()}.` +
             (reviewNote ? ` Note: ${reviewNote}` : ""),
           type: "REGULARIZATION",
         })

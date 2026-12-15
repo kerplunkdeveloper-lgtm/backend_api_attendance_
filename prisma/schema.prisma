@@ -1198,6 +1198,8 @@ model AttendanceCorrection {
   date              DateTime      @db.Date
   requestedCheckIn  DateTime?
   requestedCheckOut DateTime?
+  requestedBreakMinutes Int?
+  requestedLunchMinutes Int?
   reason            String
   status            RequestStatus @default(PENDING)
   reviewedBy        String?

@@ -247,6 +247,7 @@ class ReportService {
           branch: { select: { id: true, name: true } },
           employee: { select: { firstName: true, lastName: true, employeeCode: true, branchId: true, branch: { select: { id: true, name: true } } } },
           shift: { select: { breakMinutes: true, lunchMinutes: true, breakIncluded: true, lunchIncluded: true } },
+          corrections: { where: { status: "APPROVED" }, select: { requestedBreakMinutes: true, requestedLunchMinutes: true } },
         },
       }),
     ]);
@@ -278,6 +279,15 @@ class ReportService {
       }
       for (const kind of ["BREAK", "LUNCH"]) {
         if (open[kind]) pauses.push({ type: kind, startTime: open[kind], endTime: null, durationMinutes: null });
+      }
+      // Approved total-minute corrections do not invent or rewrite punch timestamps.
+      // Show any reconciled minutes alongside the original event history.
+      for (const [kind, total] of [["BREAK", Number(row.breakMinutes || 0)], ["LUNCH", Number(row.lunchMinutes || 0)]]) {
+        const field = kind === "BREAK" ? "requestedBreakMinutes" : "requestedLunchMinutes";
+        if (!row.corrections?.some((correction) => correction[field] != null)) continue;
+        const recorded = pauses.filter((pause) => pause.type === kind).reduce((sum, pause) => sum + Number(pause.durationMinutes || 0), 0);
+        const correctedMinutes = total - recorded;
+        if (correctedMinutes !== 0) pauses.push({ type: kind, startTime: null, endTime: null, durationMinutes: correctedMinutes, corrected: true });
       }
       const attendanceBranch = row.branch || row.employee.branch;
       const item = byEmployee.get(row.employeeId) || {
