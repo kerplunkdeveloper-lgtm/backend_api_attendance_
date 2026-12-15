@@ -725,14 +725,30 @@ class PayrollService {
         organizationId,
         employeeId,
         status: "APPROVED",
-        otCheckIn: { not: null },
-        otCheckOut: { not: null },
+        OR: [
+          { plannedStartTime: null },
+          { otCheckIn: { not: null }, otCheckOut: { not: null } },
+          { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+        ],
         attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
       },
-      select: { approvedMinutes: true, requestedMinutes: true, attendance: { select: { date: true } } },
+      select: { approvedMinutes: true, requestedMinutes: true, plannedDate: true, plannedStartTime: true, createdAt: true, otCheckIn: true, otCheckOut: true, attendance: { select: { date: true } } },
     });
     const approvedOvertimeByKey = new Map();
-    for (const session of approvedOtSessions) {
+    const approvedSessionsWithRetroFlag = await Promise.all(approvedOtSessions.map(async (session) => ({
+      ...session,
+      pastPunchBasedRequest: Boolean(
+        session.plannedStartTime
+        && session.plannedDate
+        && toIsoKey(await getOrgDateOnly(organizationId, new Date(session.createdAt))) > toIsoKey(session.plannedDate)
+      ),
+    })));
+    for (const session of approvedSessionsWithRetroFlag) {
+      const { pastPunchBasedRequest } = session;
+      if (session.plannedStartTime && !(session.otCheckIn && session.otCheckOut) && !pastPunchBasedRequest) continue;
+      // Approved past-day OT is stored on attendance too. With approval not
+      // required, count that attendance value once instead of adding it again.
+      if ((pastPunchBasedRequest || !session.plannedStartTime) && !policy.requireOtApproval && !session.otCheckIn) continue;
       const key = toIsoKey(session.attendance.date);
       approvedOvertimeByKey.set(key, Number(approvedOvertimeByKey.get(key) || 0) + Number(session.approvedMinutes ?? session.requestedMinutes ?? 0));
     }
@@ -889,17 +905,32 @@ class PayrollService {
           organizationId,
           employeeId,
           status: "APPROVED",
-          // Planned overtime is only payable after the employee actually
-          // starts and ends the approved OT session. An approved plan alone
-          // must not create overtime pay when punch-out was forgotten.
-          otCheckIn: { not: null },
-          otCheckOut: { not: null },
+          // A plan for today/future is payable only after a completed OT
+          // session. A past-day claim is different: HR approves it against the
+          // completed attendance punches already on file.
+          OR: [
+            { plannedStartTime: null },
+            { otCheckIn: { not: null }, otCheckOut: { not: null } },
+            { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+          ],
           attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end }, },
         },
-        select: { approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
+        select: { approvedMinutes: true, requestedMinutes: true, plannedDate: true, plannedStartTime: true, createdAt: true, otCheckIn: true, otCheckOut: true, attendance: { select: { wfhNote: true } } },
       });
-      totalOvertimeMinutes = approvedOt.reduce(
-        (sum, row) => row.attendance?.wfhNote?.startsWith("SHOOT:") ? sum : sum + (row.approvedMinutes ?? row.requestedMinutes ?? 0),
+      const approvedRowsWithRetroFlag = await Promise.all(approvedOt.map(async (row) => ({
+        ...row,
+        pastPunchBasedRequest: Boolean(
+          row.plannedStartTime
+          && row.plannedDate
+          && toIsoKey(await getOrgDateOnly(organizationId, new Date(row.createdAt))) > toIsoKey(row.plannedDate)
+        ),
+      })));
+      totalOvertimeMinutes = approvedRowsWithRetroFlag.reduce(
+        (sum, row) => {
+          const { pastPunchBasedRequest } = row;
+          if (row.plannedStartTime && !(row.otCheckIn && row.otCheckOut) && !pastPunchBasedRequest) return sum;
+          return row.attendance?.wfhNote?.startsWith("SHOOT:") ? sum : sum + (row.approvedMinutes ?? row.requestedMinutes ?? 0);
+        },
         0
       );
       const weeklyOffKeys = new Set(dailyPayroll.filter((row) => row.status === "WEEK_OFF").map((row) => row.date));

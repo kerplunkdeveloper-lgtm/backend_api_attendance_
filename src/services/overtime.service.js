@@ -178,8 +178,9 @@ class OvertimeService {
         throw error;
       }
       const today = await getOrgDateOnly(organizationId, new Date());
-      if (dateOnly < today) {
-        const error = new Error("Past overtime dates are not allowed. Request overtime on the same day before starting it.");
+      const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+      if (dateOnly < monthStart) {
+        const error = new Error("Only overtime from this month can be submitted late. Older dates must be reviewed by HR.");
         error.statusCode = 400;
         error.code = "PAST_OVERTIME_DATE";
         throw error;
@@ -202,7 +203,19 @@ class OvertimeService {
         error.statusCode = 400;
         throw error;
       }
-      if (getLocalMinutesOfDay(new Date(), await getOrgTimezone(organizationId)) >= endMinutes) {
+      const retrospective = dateOnly < today;
+      if (retrospective && (!attendance?.checkIn || !attendance?.checkOut)) {
+        const error = new Error("A past OT request needs a completed attendance record with both punches.");
+        error.statusCode = 400;
+        throw error;
+      }
+      const timezone = await getOrgTimezone(organizationId);
+      if (retrospective && endMinutes > getLocalMinutesOfDay(new Date(attendance.checkOut), timezone)) {
+        const error = new Error("OT end time cannot be later than your recorded punch-out.");
+        error.statusCode = 400;
+        throw error;
+      }
+      if (!retrospective && getLocalMinutesOfDay(new Date(), timezone) >= endMinutes) {
         const error = new Error("The planned overtime window has already ended. Submit your request before it starts or finishes.");
         error.statusCode = 400;
         throw error;
@@ -384,7 +397,19 @@ class OvertimeService {
       error.statusCode = 400;
       throw error;
     }
-    if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn) {
+    const requestCreatedAt = request.createdAt ? new Date(request.createdAt) : null;
+    const requestCreatedDate = requestCreatedAt && !Number.isNaN(requestCreatedAt.getTime())
+      ? await getOrgDateOnly(organizationId, requestCreatedAt)
+      : null;
+    const plannedDate = request.plannedDate ? new Date(request.plannedDate) : null;
+    const pastPunchBasedRequest = Boolean(
+      requestCreatedDate
+      && plannedDate
+      && !Number.isNaN(plannedDate.getTime())
+      && request.plannedStartTime
+      && plannedDate < requestCreatedDate
+    );
+    if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn && !pastPunchBasedRequest) {
       const timezone = await getOrgTimezone(organizationId);
       const windowEnd = parseTimeToMinutes(request.plannedEndTime);
       if (windowEnd !== null && getLocalMinutesOfDay(new Date(), timezone) >= windowEnd) {
@@ -423,7 +448,7 @@ class OvertimeService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      if (status === "APPROVED" && !request.otCheckIn && !request.plannedStartTime) {
+      if (status === "APPROVED" && (!request.otCheckIn && !request.plannedStartTime || pastPunchBasedRequest)) {
         await tx.attendance.update({
           where: { id: request.attendanceId },
           data: { overtimeMinutes: finalOtMinutes },
