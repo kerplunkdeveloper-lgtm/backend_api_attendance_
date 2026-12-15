@@ -165,7 +165,7 @@ const ytdFieldFor = (line, map, prefixes) => map[line.label] || Object.entries(p
 const YTD_SELECT = { month: true, year: true, status: true, baseSalary: true, hra: true, transport: true, special: true, otherAllowance: true, overtimePay: true, weeklyOffWorkPay: true, travelAllowance: true, reimbursements: true, unpaidLeaveDeduction: true, lateDeduction: true, hoursShortfallDeduction: true, permissionDeduction: true, breakDeduction: true, lunchDeduction: true, pfDeduction: true, esiDeduction: true, ptDeduction: true, tdsDeduction: true, loanRecovery: true, grossSalary: true, allowancesTotal: true, deductionsTotal: true, netSalary: true };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, weeklyOffWorkMultiplier = 1, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, approvedDayOffWorkKeys = new Set(), attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, weeklyOffWorkMultiplier = 1, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -258,9 +258,11 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       : 0;
     const lopDeduction = category === "HALF_DAY" ? halfDayDeduction : dailyRate * lopDays;
     const approvedSessionMinutes = Number(approvedOvertimeByKey?.get(dateKey) || 0);
+    const approvedDayOffWork = approvedDayOffWorkKeys.has(dateKey) && Boolean(attendance?.checkIn && attendance?.checkOut);
     // When overtime approval is required, raw extra attendance time is not
-    // payable by itself. Only approved OT sessions may increase earnings.
-    const overtimeMinutes = (attendanceOvertimeAllowed && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
+    // payable by itself. An approved full-day day-off request is also valid OT
+    // authorization for the actual hours punched on that weekly off/holiday.
+    const overtimeMinutes = ((attendanceOvertimeAllowed || approvedDayOffWork) && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
     const weeklyOffWorkMinutes = weekOff ? recordedWorkingMinutes : 0;
     const weeklyOffWorkPay = round2((weeklyOffWorkMinutes / 60) * Number(hourlyRate || 0) * Number(weeklyOffWorkMultiplier || 1));
@@ -734,6 +736,16 @@ class PayrollService {
       const key = toIsoKey(session.attendance.date);
       approvedOvertimeByKey.set(key, Number(approvedOvertimeByKey.get(key) || 0) + Number(session.approvedMinutes ?? session.requestedMinutes ?? 0));
     }
+    const approvedDayOffWork = await safeOptionalFindMany(prisma.dayOffWorkRequest, {
+      where: {
+        organizationId,
+        employeeId,
+        status: "APPROVED",
+        date: { gte: payrollPeriod.start, lte: payrollPeriod.end },
+      },
+      select: { date: true },
+    });
+    const approvedDayOffWorkKeys = new Set(approvedDayOffWork.map((row) => toIsoKey(row.date)));
 
     // An ON_LEAVE attendance row does not say whether the leave was paid — that
     // lives on LeaveType.isPaid. Without this lookup, loss-of-pay leave would be
@@ -828,6 +840,7 @@ class PayrollService {
       holidayByKey,
       attendanceByKey,
       approvedOvertimeByKey,
+      approvedDayOffWorkKeys,
       attendanceOvertimeAllowed: !policy.requireOtApproval,
       permissionMinutesByKey,
       unpaidLeaveKeys,
@@ -889,6 +902,12 @@ class PayrollService {
         (sum, row) => row.attendance?.wfhNote?.startsWith("SHOOT:") ? sum : sum + (row.approvedMinutes ?? row.requestedMinutes ?? 0),
         0
       );
+      const weeklyOffKeys = new Set(dailyPayroll.filter((row) => row.status === "WEEK_OFF").map((row) => row.date));
+      totalOvertimeMinutes += attendances.reduce((sum, attendance) => {
+        const key = toIsoKey(attendance.date);
+        if (!approvedDayOffWorkKeys.has(key) || weeklyOffKeys.has(key) || attendance.wfhNote?.startsWith("SHOOT:") || !attendance.checkIn || !attendance.checkOut) return sum;
+        return sum + Number(attendance.overtimeMinutes || 0);
+      }, 0);
     }
 
     // Shoot settlements are deliberately separate from attendance overtime. They

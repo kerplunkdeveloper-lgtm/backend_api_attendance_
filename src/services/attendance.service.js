@@ -308,7 +308,10 @@ const resolveEmployee = async (userId, employeeId, organizationId, actorRole = n
  * Checks ShiftOverride first, then employee.shift, then org default.
  */
 const resolveShift = async (employee, organizationId, date) => {
-  const dateOnly = await getOrgDateOnly(organizationId, date);
+  const dateKey = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? date
+    : await getOrgDateOnly(organizationId, date);
+  const dateOnly = new Date(`${dateKey}T00:00:00.000Z`);
 
   // 1. Check per-day shift override
   const override = await prisma.shiftOverride.findUnique({
@@ -335,7 +338,9 @@ const resolveShift = async (employee, organizationId, date) => {
  */
 const isWorkingDay = (shift, date, timezone = DEFAULT_TIMEZONE) => {
   if (!shift?.workingDays) return true; // No shift = assume always working
-  const schemaDay = getLocalDayOfWeek(date, timezone);
+  const schemaDay = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? new Date(`${date}T00:00:00.000Z`).getUTCDay()
+    : getLocalDayOfWeek(date, timezone);
   const workingSet = new Set(shift.workingDays.split(",").map((d) => parseInt(d.trim())));
   return workingSet.has(schemaDay);
 };
@@ -1875,13 +1880,16 @@ const weekdayName = (at, timezone) => new Intl.DateTimeFormat("en-IN", { weekday
  */
 const getDayOff = async (organizationId, employee, at = new Date()) => {
   const timezone = await getOrgTimezone(organizationId);
-  const date = getLocalDateOnly(at, timezone);
-  const off = await findDayOff(organizationId, employee, date);
-  if (off) return { ...off, date };
-  const shift = await resolveShift(employee, organizationId, at);
-  if (shift && !isWorkingDay(shift, at, timezone)) {
-    const day = weekdayName(at, timezone);
-    return { kind: "WEEK_OFF", title: day, reason: null, isPaid: true, date };
+  const dateKey = typeof at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(at)
+    ? at
+    : getLocalDateOnly(at, timezone).toISOString().slice(0, 10);
+  const dateOnly = new Date(`${dateKey}T00:00:00.000Z`);
+  const off = await findDayOff(organizationId, employee, dateOnly);
+  if (off) return { ...off, date: dateOnly };
+  const shift = await resolveShift(employee, organizationId, dateKey);
+  if (shift && !isWorkingDay(shift, dateKey, timezone)) {
+    const day = new Intl.DateTimeFormat("en-IN", { weekday: "long", timeZone: "UTC" }).format(dateOnly);
+    return { kind: "WEEK_OFF", title: day, reason: null, isPaid: true, date: dateOnly };
   }
   return null;
 };

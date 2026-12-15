@@ -22,6 +22,7 @@ const fail = (message, statusCode = 400, code) => {
 
 const dateLabel = (date) =>
   new Date(date).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
+const dateKey = (date) => new Date(date).toISOString().slice(0, 10);
 
 const notifyMany = async (organizationId, userIds, title, message, type = "ATTENDANCE") => {
   const ids = [...new Set(userIds.filter(Boolean))];
@@ -39,14 +40,27 @@ const notifyMany = async (organizationId, userIds, title, message, type = "ATTEN
 
 class DayOffWorkService {
   /**
-   * An employee asks to work today, which is a weekly off, holiday or company leave.
-   * Asking again after a rejection reopens the same request.
+   * An employee asks to work on a weekly off, holiday or company leave.
+   * Older clients can omit the date to request for today. A rejected request can be reopened.
    */
-  async createRequest(userId, organizationId, { reasonType, note } = {}) {
+  async createRequest(userId, organizationId, { reasonType, note, date: requestedDate } = {}) {
     const reason = String(reasonType || "").toUpperCase();
     if (!REASONS[reason]) throw fail(`Choose why you are working: ${Object.values(REASONS).join(", ")}.`);
     const cleanNote = String(note || "").trim().slice(0, MAX_NOTE);
     if (reason === "OTHER" && cleanNote.length < 3) throw fail("Tell us what the work is.");
+
+    let requestedDateKey = null;
+    let date = null;
+    if (requestedDate !== undefined && requestedDate !== null && String(requestedDate).trim()) {
+      requestedDateKey = String(requestedDate).trim();
+      const match = requestedDateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!match) throw fail("Choose a valid full-day OT date.");
+      const [year, month, day] = match.slice(1).map(Number);
+      date = new Date(Date.UTC(year, month - 1, day));
+      if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+        throw fail("Choose a valid full-day OT date.");
+      }
+    }
 
     const employee = await prisma.employee.findFirst({
       where: { userId, organizationId, deletedAt: null },
@@ -54,9 +68,16 @@ class DayOffWorkService {
     });
     if (!employee) throw fail("Active employee profile not found", 404);
 
-    const dayOff = await getDayOff(organizationId, employee, new Date());
-    if (!dayOff) throw fail("Today is a normal working day. You can punch in directly.");
-    const date = dayOff.date || (await getOrgDateOnly(organizationId, new Date()));
+    const today = await getOrgDateOnly(organizationId, new Date());
+    const todayKey = dateKey(today);
+    if (requestedDateKey && requestedDateKey < todayKey) throw fail("Full-day OT requests must be for today or a future date.");
+    const dayOff = await getDayOff(organizationId, employee, requestedDateKey || new Date());
+    if (!dayOff) {
+      throw fail(requestedDateKey
+        ? "Full-day OT requests are only for a weekly off, holiday or company leave. Use Request Overtime for extra hours after a regular shift."
+        : "Today is a normal working day. You can punch in directly.");
+    }
+    date = date || (dayOff.date instanceof Date ? dayOff.date : new Date(`${dayOff.date || todayKey}T00:00:00.000Z`));
 
     const existing = await prisma.dayOffWorkRequest.findFirst({ where: { employeeId: employee.id, date } });
     if (existing?.status === "PENDING") throw fail("Your request is already waiting for approval.", 409);
@@ -123,7 +144,8 @@ class DayOffWorkService {
     // calendar date. Once that date has ended, the reviewer must use an
     // attendance correction workflow instead of approving a stale request.
     const today = await getOrgDateOnly(organizationId, new Date());
-    const approvalWindowClosed = (date) => new Date(date).getTime() < today.getTime();
+    const todayKey = dateKey(today);
+    const approvalWindowClosed = (date) => dateKey(date) < todayKey;
     const enrichedRecords = records.map((record) => ({
       ...record,
       approvalWindowClosed: record.status === "PENDING" && approvalWindowClosed(record.date),
@@ -150,7 +172,7 @@ class DayOffWorkService {
 
     if (status === "APPROVED") {
       const today = await getOrgDateOnly(organizationId, new Date());
-      if (new Date(request.date).getTime() < today.getTime()) {
+      if (dateKey(request.date) < dateKey(today)) {
         throw fail(
           `This request is for ${dateLabel(request.date)}, and that workday has ended. It cannot be approved now. Ask the employee to submit an attendance correction if they worked.`,
           409,
