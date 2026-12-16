@@ -659,6 +659,113 @@ class OvertimeService {
     return result;
   }
 
+  /** Update the credited hours and reason on an existing manager adjustment. */
+  async updateManualAdjustment(organizationId, reviewerUserId, requestId, { minutes, reason, reviewerRole }) {
+    const adjustmentMinutes = Number(minutes);
+    const note = String(reason || "").trim().slice(0, 1000);
+    if (!Number.isInteger(adjustmentMinutes) || adjustmentMinutes < 1 || adjustmentMinutes > 1440) {
+      throw Object.assign(new Error("Enter between 1 and 1440 overtime minutes"), { statusCode: 400 });
+    }
+    if (note.length < 3) throw Object.assign(new Error("Enter a reason with at least 3 characters"), { statusCode: 400 });
+    const request = await prisma.overtimeRequest.findFirst({
+      where: { id: requestId, organizationId, status: "APPROVED", reason: { startsWith: "Manager adjustment:" } },
+      include: { employee: { select: { id: true, userId: true, user: { select: { role: true } } } } },
+    });
+    if (!request) throw Object.assign(new Error("Approved manager adjustment not found"), { statusCode: 404 });
+    if (request.employee?.userId === reviewerUserId) throw Object.assign(new Error("You cannot edit your own overtime adjustment"), { statusCode: 403 });
+    assertCanReview(request.employee?.user?.role, reviewerRole);
+
+    const previousMinutes = Number(request.approvedMinutes ?? request.requestedMinutes ?? 0);
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.overtimeRequest.update({
+        where: { id: request.id },
+        data: {
+          requestedMinutes: adjustmentMinutes,
+          approvedMinutes: adjustmentMinutes,
+          reason: `Manager adjustment: ${note}`,
+          reviewNote: note,
+          reviewedBy: reviewerUserId,
+        },
+        include: {
+          employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
+          attendance: { select: { id: true, date: true, overtimeMinutes: true } },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId, userId: reviewerUserId, employeeId: request.employeeId,
+          action: "UPDATE", entity: "OVERTIME_REQUEST", entityId: request.id,
+          eventType: "OVERTIME_MANUAL_ADJUSTMENT_UPDATED",
+          details: JSON.stringify({ previousMinutes, minutes: adjustmentMinutes, date: request.plannedDate, reason: note }),
+        },
+      });
+      return updated;
+    });
+    return { success: true, message: "Manager overtime adjustment updated", request: result };
+  }
+
+  /** Cancel an open overtime request or remove an approved OT credit without erasing its audit history. */
+  async cancelOvertimeRequest(organizationId, requestId, reviewerUserId, { reason, reviewerRole }) {
+    const request = await prisma.overtimeRequest.findFirst({
+      where: { id: requestId, organizationId },
+      include: { attendance: true, employee: { select: { id: true, userId: true, user: { select: { role: true } } } } },
+    });
+    if (!request) throw Object.assign(new Error("Overtime request not found"), { statusCode: 404 });
+    if (!["PENDING", "APPROVED"].includes(request.status)) {
+      throw Object.assign(new Error(`Cannot cancel an overtime request that is already ${request.status.toLowerCase()}`), { statusCode: 409 });
+    }
+    if (request.employee?.userId === reviewerUserId) {
+      throw Object.assign(new Error("You cannot cancel your own overtime request"), { statusCode: 403 });
+    }
+    assertCanReview(request.employee?.user?.role, reviewerRole);
+
+    const note = String(reason || "Cancelled by manager").trim().slice(0, 1000) || "Cancelled by manager";
+    const result = await prisma.$transaction(async (tx) => {
+      const claim = await tx.overtimeRequest.updateMany({
+        where: { id: requestId, organizationId, status: { in: ["PENDING", "APPROVED"] } },
+        data: { status: "CANCELLED", reviewedBy: reviewerUserId, reviewNote: note },
+      });
+      if (!claim.count) throw Object.assign(new Error("This overtime request was already cancelled or reviewed"), { statusCode: 409 });
+
+      if (request.status === "APPROVED" && request.attendanceId && !request.otCheckIn && !request.plannedStartTime) {
+        await tx.attendance.update({ where: { id: request.attendanceId }, data: { overtimeMinutes: 0 } });
+      }
+      const updated = await tx.overtimeRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
+          attendance: { select: { id: true, date: true, overtimeMinutes: true } },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId, userId: reviewerUserId, employeeId: request.employeeId,
+          attendanceId: request.attendanceId, action: "UPDATE", entity: "OVERTIME_REQUEST",
+          entityId: requestId, eventType: "OVERTIME_REQUEST_CANCELLED",
+          details: JSON.stringify({ previousStatus: request.status, requestedMinutes: request.requestedMinutes, approvedMinutes: request.approvedMinutes, reason: note }),
+        },
+      });
+      return updated;
+    });
+
+    if (request.employee?.userId) {
+      try {
+        await notificationDelivery.create({
+          data: {
+            organizationId, userId: request.employee.userId, title: "Overtime cancelled",
+            message: `Your ${request.status === "APPROVED" ? "approved overtime" : "overtime request"} was cancelled. Reason: ${note}`,
+            type: "OVERTIME",
+          },
+        });
+      } catch (error) { console.warn("[OvertimeNotification] Dispatch failed:", error.message); }
+    }
+    webhookService.dispatch(organizationId, "attendance.updated", {
+      overtimeRequestId: requestId, employeeId: request.employeeId, status: "CANCELLED",
+      previousStatus: request.status, cancelled: true,
+    }).catch((error) => console.warn("[OvertimeNotification:Webhook] Dispatch failed:", error.message));
+    return { success: true, message: "Overtime cancelled", request: result };
+  }
+
   /** Correct hours on an already-approved request while retaining an audit trail. */
   async correctApprovedOvertimeRequest(organizationId, requestId, reviewerUserId, { approvedMinutes, reviewNote, reviewerRole }) {
     const request = await prisma.overtimeRequest.findFirst({

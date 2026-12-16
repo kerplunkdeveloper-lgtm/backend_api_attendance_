@@ -839,6 +839,19 @@ class OffboardingService {
    *   = Net Final Settlement
    */
   async calculateFinalSettlement(organizationId, exitId, customOverrides = {}) {
+    const nonNegativeOverrides = [
+      "finalSalaryPayable", "overtimePay", "leaveEncashmentDays", "pendingReimbursements", "gratuityOrBonus", "otherEarnings",
+      "lopDays", "lopDeduction", "noticeShortfallDeduction", "assetRecoveryAmount",
+      "loanOrAdvanceRecovery", "statutoryDeductions", "otherDeductions",
+    ];
+    for (const field of nonNegativeOverrides) {
+      if (customOverrides[field] === undefined) continue;
+      const value = Number(customOverrides[field]);
+      if (!Number.isFinite(value) || value < 0) {
+        throw httpError(`${field} must be a valid non-negative number`, 400);
+      }
+    }
+
     const exit = await prisma.employeeExit.findFirst({
       where: { id: exitId, organizationId },
       include: {
@@ -966,16 +979,19 @@ class OffboardingService {
     // 6. Notice Shortfall Recovery
     // If notice was not waived and employee preferred LWD was earlier than mandatory notice
     let noticeShortfallDays = 0;
-    let noticeShortfallDeduction = 0;
+    let calculatedNoticeShortfallDeduction = 0;
     if (!exit.isNoticeWaived && exit.approvedLastWorkingDate && exit.resignationDate) {
       const actualNoticeDays = Math.ceil(
         (new Date(exit.approvedLastWorkingDate).getTime() - new Date(exit.resignationDate).getTime()) / (1000 * 60 * 60 * 24)
       );
       if (actualNoticeDays < exit.noticePeriodDays) {
         noticeShortfallDays = exit.noticePeriodDays - actualNoticeDays;
-        noticeShortfallDeduction = Math.round(noticeShortfallDays * dailyRate * 100) / 100;
+        calculatedNoticeShortfallDeduction = Math.round(noticeShortfallDays * dailyRate * 100) / 100;
       }
     }
+    const noticeShortfallDeduction = customOverrides.noticeShortfallDeduction !== undefined
+      ? Number(customOverrides.noticeShortfallDeduction)
+      : calculatedNoticeShortfallDeduction;
 
     // Apply any custom overrides
     const finalSalaryPayable = customOverrides.finalSalaryPayable !== undefined ? Number(customOverrides.finalSalaryPayable) : calculatedFinalSalary;
@@ -1083,20 +1099,34 @@ class OffboardingService {
       throw error;
     }
 
-    if (!exit.finalSettlement) {
+    if (["SETTLED", "TERMINATED"].includes(exit.status)) {
+      const error = new Error("This employee exit has already been completed.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const skipSettlement = payload?.skipSettlement === true;
+
+    if (!exit.finalSettlement && !skipSettlement) {
       const error = new Error("Final settlement has not been calculated yet");
       error.statusCode = 400;
       throw error;
     }
 
-    if (exit.finalSettlement.status === "DISBURSED") {
+    if (exit.finalSettlement && skipSettlement) {
+      const error = new Error("A final settlement exists. Disburse it or keep the exit open for settlement processing.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    if (exit.finalSettlement?.status === "DISBURSED") {
       const error = new Error("This settlement has already been disbursed.");
       error.statusCode = 409;
       throw error;
     }
 
     const loanService = require("./loan.service");
-    const { paymentReference, remarks } = payload;
+    const { paymentReference, remarks } = payload || {};
     const adminName = adminUser.employee
       ? `${adminUser.employee.firstName} ${adminUser.employee.lastName || ""}`.trim()
       : adminUser.email;
@@ -1105,7 +1135,7 @@ class OffboardingService {
     const now = new Date();
     const outcome = getExitOutcome(exit.exitType);
     const [updatedSettlement, updatedExit] = await prisma.$transaction(async (tx) => {
-      const settlement = await tx.finalSettlement.update({
+      const settlement = skipSettlement ? null : await tx.finalSettlement.update({
         where: { exitId },
         data: {
           status: "DISBURSED",
@@ -1116,16 +1146,26 @@ class OffboardingService {
           remarks: remarks ? remarks.trim() : null,
         },
       });
-      const closedExit = await tx.employeeExit.update({ where: { id: exitId }, data: { status: outcome.exitStatus } });
+      const closedExit = await tx.employeeExit.update({
+        where: { id: exitId },
+        data: {
+          status: outcome.exitStatus,
+          ...(skipSettlement && remarks?.trim()
+            ? { hrNotes: [exit.hrNotes, `Exit completed without final settlement: ${remarks.trim()}`].filter(Boolean).join("\n") }
+            : {}),
+        },
+      });
       await tx.employee.update({ where: { id: exit.employeeId }, data: { status: outcome.employeeStatus } });
 
       // Loans recovered through this settlement are settled; leaving them open would keep a ghost balance.
-      const outstanding = await loanService.outstandingForEmployee(organizationId, exit.employeeId, tx);
-      if (outstanding > 0 && Number(settlement.loanOrAdvanceRecovery) >= outstanding) {
-        await tx.loanAdvance.updateMany({
-          where: { organizationId, employeeId: exit.employeeId, status: "APPROVED" },
-          data: { status: "CLOSED", outstanding: 0 },
-        });
+      if (settlement) {
+        const outstanding = await loanService.outstandingForEmployee(organizationId, exit.employeeId, tx);
+        if (outstanding > 0 && Number(settlement.loanOrAdvanceRecovery) >= outstanding) {
+          await tx.loanAdvance.updateMany({
+            where: { organizationId, employeeId: exit.employeeId, status: "APPROVED" },
+            data: { status: "CLOSED", outstanding: 0 },
+          });
+        }
       }
       return [settlement, closedExit];
     });
@@ -1148,7 +1188,9 @@ class OffboardingService {
           organizationId,
           userId: exit.employee.userId,
           title: `Exit completed — ${outcome.label.toLowerCase()}`,
-          message: `Your Full & Final settlement of ₹${Number(updatedSettlement.netPayable).toLocaleString("en-IN")} has been processed. Your exit is recorded as ${outcome.label.toLowerCase()}; exit documents are now available.`,
+          message: skipSettlement
+            ? `Your exit is recorded as ${outcome.label.toLowerCase()}. Full & Final settlement has not been processed; please contact HR if you have questions.`
+            : `Your Full & Final settlement of ₹${Number(updatedSettlement.netPayable).toLocaleString("en-IN")} has been processed. Your exit is recorded as ${outcome.label.toLowerCase()}; exit documents are now available.`,
           type: "SYSTEM",
         });
       } catch (err) {
@@ -1158,7 +1200,9 @@ class OffboardingService {
 
     return {
       success: true,
-      message: outcome.exitStatus === "TERMINATED"
+      message: skipSettlement
+        ? `Employee exit completed as ${outcome.label.toLowerCase()} without a final settlement`
+        : outcome.exitStatus === "TERMINATED"
         ? "Settlement disbursed and employee marked as terminated"
         : outcome.exitStatus === "SETTLED" && outcome.label === "RELIEVED"
           ? "Settlement disbursed and employee marked as relieved"
@@ -1178,7 +1222,7 @@ class OffboardingService {
       "RELIEVING_LETTER",
       "EXPERIENCE_LETTER",
     ]);
-    if (!allowedDocumentTypes.has(docType)) {
+    if (!allowedDocumentTypes.has(docType) && !/^CUSTOM_[A-Z0-9_-]{1,60}$/.test(String(docType || ""))) {
       const error = new Error("Unsupported exit document type");
       error.statusCode = 400;
       throw error;
@@ -1205,6 +1249,16 @@ class OffboardingService {
       const error = new Error("Exit record not found");
       error.statusCode = 404;
       throw error;
+    }
+
+    if (!allowedDocumentTypes.has(docType)) {
+      const customTemplate = presentExitDocumentTemplates(exit.organization.hrAccess?.EXIT_DOCUMENT_TEMPLATES)
+        .customTemplates.find((item) => item.id === docType && item.enabled);
+      if (!customTemplate) {
+        const error = new Error("This custom exit document is unavailable or disabled.");
+        error.statusCode = 404;
+        throw error;
+      }
     }
 
     const { employee, organization, clearances, finalSettlement } = exit;

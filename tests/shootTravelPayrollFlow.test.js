@@ -47,6 +47,7 @@ const employee = {
 };
 
 let settlement = null;
+let travelOtRequests = [];
 let overtimeAllocation = null;
 let leaveBalanceWrite = null;
 let payrollAttendances = [];
@@ -72,7 +73,11 @@ const db = mockPrisma({
   leaveRequest: { findMany: async () => [] },
   holiday: { findMany: async () => [] },
   companyLeave: { findMany: async () => [] },
-  overtimeRequest: { findMany: async () => [] },
+  overtimeRequest: {
+    findMany: async ({ where } = {}) => where?.sourceShootRequestId?.not === null
+      ? travelOtRequests.filter((row) => row.status === "APPROVED" && row.plannedDate >= where.plannedDate.gte && row.plannedDate <= where.plannedDate.lte)
+      : [],
+  },
   permissionRequest: { findMany: async () => [] },
   overtimeAllocation: {
     findUnique: async () => overtimeAllocation,
@@ -206,5 +211,40 @@ describe("shoot travel settlement to payroll", () => {
     settlement = null;
     overtimeAllocation = null;
     leaveBalanceWrite = null;
+  });
+
+  it("includes approved shoot Travel OT requests in the matching payroll-period balance", async () => {
+    travelOtRequests = [{
+      status: "APPROVED",
+      sourceShootRequestId: shootRequestId,
+      plannedDate: shootDate,
+      approvedMinutes: 480,
+      requestedMinutes: 480,
+    }];
+
+    const otBalance = await overtimeAllocationService.approvedMinutes(organizationId, employeeId, 11, 2026);
+    assert.equal(otBalance.approvedMinutes, 480);
+    travelOtRequests = [];
+  });
+
+  it("does not double-count Travel OT when a shoot also has a settlement credit", async () => {
+    travelOtRequests = [{
+      status: "APPROVED",
+      sourceShootRequestId: shootRequestId,
+      plannedDate: shootDate,
+      approvedMinutes: 480,
+      requestedMinutes: 480,
+    }];
+    settlement = {
+      shootRequestId,
+      approvedTravelOtMinutes: 480,
+      approvedShootOtMinutes: 0,
+      payrollStatus: "READY",
+    };
+
+    const otBalance = await overtimeAllocationService.approvedMinutes(organizationId, employeeId, 11, 2026);
+    assert.equal(otBalance.approvedMinutes, 480);
+    travelOtRequests = [];
+    settlement = null;
   });
 });

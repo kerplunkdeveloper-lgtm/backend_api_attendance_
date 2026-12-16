@@ -18,6 +18,16 @@ router.post(
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   overtimeController.createManualAdjustment,
 );
+router.patch(
+  "/adjustments/:id",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  overtimeController.updateManualAdjustment,
+);
+router.patch(
+  "/:id/cancel",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  overtimeController.cancelRequest,
+);
 
 // Employee views own OT requests
 router.get("/my", overtimeController.getMyRequests);

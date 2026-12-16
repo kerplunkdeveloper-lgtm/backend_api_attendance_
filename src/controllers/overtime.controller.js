@@ -47,6 +47,30 @@ class OvertimeController {
     } catch (error) { return fail(res, error); }
   }
 
+  async updateManualAdjustment(req, res) {
+    try {
+      const result = await overtimeService.updateManualAdjustment(
+        req.user.organizationId,
+        req.user.id,
+        req.params.id,
+        { ...req.body, reviewerRole: req.user.role },
+      );
+      return res.status(200).json(result);
+    } catch (error) { return fail(res, error); }
+  }
+
+  async cancelRequest(req, res) {
+    try {
+      const result = await overtimeService.cancelOvertimeRequest(
+        req.user.organizationId,
+        req.params.id,
+        req.user.id,
+        { ...req.body, reviewerRole: req.user.role },
+      );
+      return res.status(200).json(result);
+    } catch (error) { return fail(res, error); }
+  }
+
   async getMyRequests(req, res) {
     try {
       const result = await overtimeService.getMyOvertimeRequests(

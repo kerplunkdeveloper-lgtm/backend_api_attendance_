@@ -96,7 +96,7 @@ router.get(
 // Admin direct mark (bypass GPS/correction flow)
 router.post(
   "/admin-mark",
-  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER"),
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   attendanceController.adminMarkAttendance,
 );
 
