@@ -65,6 +65,29 @@ describe("overtime approval", () => {
     assert.equal(attendanceWrites.length, 0);
   });
 
+  it("allows pre-approval of punch-verified OT without crediting payroll before punch-out", async () => {
+    request.reason = "SHIFT_PUNCH_OT:Release support";
+    request.requestedMinutes = 42;
+    request.plannedStartTime = "11:00";
+    request.plannedEndTime = "11:42";
+
+    const result = await overtimeService.reviewOvertimeRequest("org-1", "ot-1", "u-mgr", { status: "APPROVED", reviewerRole: "MANAGER" });
+    assert.equal(result.request.status, "APPROVED");
+    assert.equal(result.request.approvedMinutes, 42);
+    assert.equal(attendanceWrites.length, 0);
+  });
+
+  it("credits the punch-verified amount when HR approves after punch-out", async () => {
+    request.reason = "SHIFT_PUNCH_OT:Release support";
+    request.requestedMinutes = 42;
+    request.plannedStartTime = "11:00";
+    request.plannedEndTime = "11:42";
+    request.attendance.checkOut = new Date();
+    request.reviewNote = "Punch-out verified 42 minute(s). Awaiting HR approval.";
+    await overtimeService.reviewOvertimeRequest("org-1", "ot-1", "u-mgr", { status: "APPROVED", reviewerRole: "MANAGER" });
+    assert.equal(attendanceWrites[0].data.overtimeMinutes, 42);
+  });
+
   it("corrects approved minutes and records the before and after values", async () => {
     request.status = "APPROVED";
     request.approvedMinutes = 75;

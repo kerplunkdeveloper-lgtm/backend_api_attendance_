@@ -725,12 +725,21 @@ class PayrollService {
         organizationId,
         employeeId,
         status: "APPROVED",
-        OR: [
-          { plannedStartTime: null },
-          { otCheckIn: { not: null }, otCheckOut: { not: null } },
-          { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+        AND: [
+          {
+            OR: [
+              { attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end } } },
+              { attendanceId: null, plannedDate: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
+            ],
+          },
+          {
+            OR: [
+              { plannedStartTime: null },
+              { otCheckIn: { not: null }, otCheckOut: { not: null } },
+              { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+            ],
+          },
         ],
-        attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
       },
       select: { approvedMinutes: true, requestedMinutes: true, plannedDate: true, plannedStartTime: true, createdAt: true, otCheckIn: true, otCheckOut: true, attendance: { select: { date: true } } },
     });
@@ -749,7 +758,9 @@ class PayrollService {
       // Approved past-day OT is stored on attendance too. With approval not
       // required, count that attendance value once instead of adding it again.
       if ((pastPunchBasedRequest || !session.plannedStartTime) && !policy.requireOtApproval && !session.otCheckIn) continue;
-      const key = toIsoKey(session.attendance.date);
+      const sessionDate = session.attendance?.date || session.plannedDate;
+      if (!sessionDate) continue;
+      const key = toIsoKey(sessionDate);
       approvedOvertimeByKey.set(key, Number(approvedOvertimeByKey.get(key) || 0) + Number(session.approvedMinutes ?? session.requestedMinutes ?? 0));
     }
     const approvedDayOffWork = await safeOptionalFindMany(prisma.dayOffWorkRequest, {
@@ -908,12 +919,21 @@ class PayrollService {
           // A plan for today/future is payable only after a completed OT
           // session. A past-day claim is different: HR approves it against the
           // completed attendance punches already on file.
-          OR: [
-            { plannedStartTime: null },
-            { otCheckIn: { not: null }, otCheckOut: { not: null } },
-            { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+          AND: [
+            {
+              OR: [
+                { attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end } } },
+                { attendanceId: null, plannedDate: { gte: payrollPeriod.start, lte: payrollPeriod.end } },
+              ],
+            },
+            {
+              OR: [
+                { plannedStartTime: null },
+                { otCheckIn: { not: null }, otCheckOut: { not: null } },
+                { plannedDate: { lt: todayDate }, plannedStartTime: { not: null } },
+              ],
+            },
           ],
-          attendance: { date: { gte: payrollPeriod.start, lte: payrollPeriod.end }, },
         },
         select: { approvedMinutes: true, requestedMinutes: true, plannedDate: true, plannedStartTime: true, createdAt: true, otCheckIn: true, otCheckOut: true, attendance: { select: { wfhNote: true } } },
       });

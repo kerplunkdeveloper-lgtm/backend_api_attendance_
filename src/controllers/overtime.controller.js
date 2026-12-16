@@ -36,6 +36,17 @@ class OvertimeController {
     } catch (error) { return fail(res, error); }
   }
 
+  async createManualAdjustment(req, res) {
+    try {
+      const result = await overtimeService.createManualAdjustment(
+        req.user.organizationId,
+        req.user.id,
+        { ...req.body, reviewerRole: req.user.role },
+      );
+      return res.status(201).json(result);
+    } catch (error) { return fail(res, error); }
+  }
+
   async getMyRequests(req, res) {
     try {
       const result = await overtimeService.getMyOvertimeRequests(

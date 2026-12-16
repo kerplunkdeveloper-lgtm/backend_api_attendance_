@@ -403,6 +403,100 @@ class OffboardingService {
     return await this.getExitDetails(organizationId, exitId);
   }
 
+  /** Update editable employee-exit details without changing the approval state. */
+  async editExitDetails(organizationId, exitId, payload, editorUser) {
+    if (!EXIT_ADMIN_ROLES.includes(editorUser?.role)) {
+      throw httpError("Only HR or an administrator can edit exit details", 403);
+    }
+
+    const exit = await prisma.employeeExit.findFirst({
+      where: { id: exitId, organizationId },
+      include: { finalSettlement: { select: { status: true } } },
+    });
+    if (!exit) throw httpError("Exit record not found", 404);
+    if (![...PENDING_REVIEW_STATUSES, "NOTICE_PERIOD", "CLEARANCE_IN_PROGRESS"].includes(exit.status)) {
+      throw httpError("Exit details are locked at this stage. Reopen the case before editing.", 409);
+    }
+
+    const changes = {};
+    const pendingReview = PENDING_REVIEW_STATUSES.includes(exit.status);
+    const hasTimelineChanges = ["resignationDate", "preferredLastWorkingDate", "approvedLastWorkingDate", "noticePeriodDays", "isNoticeWaived"]
+      .some((key) => Object.prototype.hasOwnProperty.call(payload, key));
+    if (hasTimelineChanges && exit.finalSettlement && exit.finalSettlement.status !== "DRAFT") {
+      throw httpError("Reopen or recalculate the settlement before changing notice dates", 409);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(payload, "reason")) {
+      const reason = String(payload.reason || "").trim();
+      if (!reason || reason.length > 1000) throw httpError("Reason must contain 1 to 1000 characters", 400);
+      changes.reason = reason;
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, "employeeComments")) {
+      const comments = payload.employeeComments == null ? "" : String(payload.employeeComments).trim();
+      if (comments.length > 2000) throw httpError("Employee comments cannot exceed 2000 characters", 400);
+      changes.employeeComments = comments || null;
+    }
+
+    const parseDate = (value, label, optional = false) => {
+      if (optional && (value === null || value === "")) return null;
+      if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        throw httpError(`${label} must be a valid date`, 400);
+      }
+      const date = new Date(`${value}T00:00:00.000Z`);
+      if (date.toISOString().slice(0, 10) !== value) throw httpError(`${label} must be a valid date`, 400);
+      if (!value || Number.isNaN(date.getTime())) throw httpError(`${label} must be a valid date`, 400);
+      return date;
+    };
+    if (Object.prototype.hasOwnProperty.call(payload, "noticePeriodDays")) {
+      const days = Number(payload.noticePeriodDays);
+      if (!Number.isInteger(days) || days < 0 || days > 365) throw httpError("Notice period must be between 0 and 365 whole days", 400);
+      changes.noticePeriodDays = days;
+    }
+
+    let updateEmployeeLastWorkingDay = null;
+    if (pendingReview) {
+      if (Object.prototype.hasOwnProperty.call(payload, "resignationDate")) changes.resignationDate = parseDate(payload.resignationDate, "Resignation date");
+      if (Object.prototype.hasOwnProperty.call(payload, "preferredLastWorkingDate")) changes.preferredLastWorkingDate = parseDate(payload.preferredLastWorkingDate, "Proposed last working date", true);
+      const resignationDate = changes.resignationDate || exit.resignationDate;
+      if (changes.preferredLastWorkingDate && changes.preferredLastWorkingDate < resignationDate) {
+        throw httpError("Proposed last working date cannot be before the resignation date", 400);
+      }
+    } else {
+      if (Object.prototype.hasOwnProperty.call(payload, "approvedLastWorkingDate")) {
+        changes.approvedLastWorkingDate = parseDate(payload.approvedLastWorkingDate, "Approved last working date");
+        if (changes.approvedLastWorkingDate < exit.resignationDate) throw httpError("Approved last working date cannot be before the resignation date", 400);
+        updateEmployeeLastWorkingDay = changes.approvedLastWorkingDate;
+      }
+      if (Object.prototype.hasOwnProperty.call(payload, "isNoticeWaived")) {
+        if (typeof payload.isNoticeWaived !== "boolean") throw httpError("Notice waiver must be true or false", 400);
+        changes.isNoticeWaived = payload.isNoticeWaived;
+      }
+    }
+
+    if (!Object.keys(changes).length) throw httpError("Choose at least one detail to update", 400);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const record = await tx.employeeExit.update({ where: { id: exitId }, data: changes });
+      if (updateEmployeeLastWorkingDay) {
+        await tx.employee.update({ where: { id: exit.employeeId }, data: { lastWorkingDay: updateEmployeeLastWorkingDay } });
+      }
+      return record;
+    });
+
+    await auditService.logAction({
+      organizationId,
+      userId: editorUser.id,
+      action: "UPDATE",
+      entity: "EMPLOYEE_EXIT",
+      entityId: exitId,
+      employeeId: exit.employeeId,
+      eventType: "OFFBOARDING_DETAILS_UPDATED",
+      details: { fields: Object.keys(changes), before: Object.fromEntries(Object.keys(changes).map((key) => [key, exit[key]])), after: changes },
+    });
+
+    return this.getExitDetails(organizationId, updated.id);
+  }
+
   /**
    * Employee withdraws their own resignation while it is still under review.
    */

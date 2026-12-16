@@ -2,12 +2,74 @@ const prisma = require("../config/database");
 const notificationDelivery = require("./notification-delivery.service");
 const { parsePagination } = require("../utils/pagination");
 const { getOrgDateOnly, getOrgTimezone } = require("./attendance.service");
-const { getLocalMinutesOfDay, parseTimeToMinutes } = require("../utils/datetime");
+const { getLocalMinutesOfDay, getZonedParts, isOvernightShift, parseTimeToMinutes } = require("../utils/datetime");
 const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain");
 const { resolveEligibleOvertimeStart } = require("../utils/overtimePolicy");
 const webhookService = require("./webhook.service");
 
 class OvertimeService {
+  /** Add an approved, audited manager credit for overtime outside a punch request. */
+  async createManualAdjustment(organizationId, reviewerUserId, { employeeId, minutes, date, reason, reviewerRole }) {
+    const adjustmentMinutes = Number(minutes);
+    const note = String(reason || "").trim().slice(0, 1000);
+    if (!employeeId || !Number.isInteger(adjustmentMinutes) || adjustmentMinutes < 1 || adjustmentMinutes > 1440) {
+      throw Object.assign(new Error("Choose an employee and enter between 1 and 1440 overtime minutes"), { statusCode: 400 });
+    }
+    if (note.length < 3) throw Object.assign(new Error("Enter a reason with at least 3 characters"), { statusCode: 400 });
+    const adjustmentDate = await this._attendanceDate(organizationId, date);
+    if (!adjustmentDate) throw Object.assign(new Error("Choose a valid overtime date"), { statusCode: 400 });
+    const organizationToday = await this._attendanceDate(organizationId, new Date());
+    if (organizationToday && adjustmentDate > organizationToday) {
+      throw Object.assign(new Error("Overtime adjustments cannot be dated in the future"), { statusCode: 400 });
+    }
+    const employee = await prisma.employee.findFirst({
+      where: { id: employeeId, organizationId, status: { not: "TERMINATED" } },
+      select: { id: true, userId: true, firstName: true, lastName: true, user: { select: { role: true } } },
+    });
+    if (!employee) throw Object.assign(new Error("Employee not found in this organization"), { statusCode: 404 });
+    if (employee.userId === reviewerUserId) throw Object.assign(new Error("You cannot add overtime to your own balance"), { statusCode: 403 });
+    assertCanReview(employee.user?.role, reviewerRole);
+
+    const result = await prisma.$transaction(async (tx) => {
+      const request = await tx.overtimeRequest.create({
+        data: {
+          organizationId, employeeId, requestedMinutes: adjustmentMinutes,
+          approvedMinutes: adjustmentMinutes, plannedDate: adjustmentDate,
+          reason: `Manager adjustment: ${note}`, status: "APPROVED", reviewedBy: reviewerUserId,
+          reviewNote: note,
+        },
+        include: {
+          employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
+          attendance: { select: { id: true, date: true, overtimeMinutes: true } },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId, userId: reviewerUserId, employeeId, action: "CREATE",
+          entity: "OVERTIME_REQUEST", entityId: request.id,
+          eventType: "OVERTIME_MANUAL_ADJUSTMENT",
+          details: JSON.stringify({ minutes: adjustmentMinutes, date: adjustmentDate, reason: note }),
+        },
+      });
+      return request;
+    });
+    if (employee.userId) {
+      try {
+        await notificationDelivery.create({
+          data: {
+            organizationId, userId: employee.userId, title: "Overtime hours added",
+            message: `${adjustmentMinutes} overtime minutes were added to your approved balance. Reason: ${note}`,
+            type: "OVERTIME",
+          },
+        });
+      } catch (error) { console.warn("[OvertimeNotification] Dispatch failed:", error.message); }
+    }
+    webhookService.dispatch(organizationId, "attendance.updated", {
+      overtimeRequestId: result.id, employeeId, status: "APPROVED", approvedMinutes: adjustmentMinutes, adjusted: true,
+    }).catch((error) => console.warn("[OvertimeNotification:Webhook] Dispatch failed:", error.message));
+    return { success: true, message: "Overtime hours added", request: result };
+  }
+
   /** Parse a calendar date without allowing the server timezone to shift it. */
   async _attendanceDate(organizationId, value) {
     const raw = String(value || "").trim();
@@ -158,7 +220,7 @@ class OvertimeService {
    * Employee requests overtime approval for a specific attendance date
    */
   async requestOvertime(organizationId, userId, payload = {}) {
-    let { attendanceId, requestedMinutes, reason, date, hours, startTime, endTime } = payload;
+    let { attendanceId, requestedMinutes, reason, date, hours, startTime, endTime, flexibleShiftRequest, activeShiftRequest } = payload;
 
     const employee = await prisma.employee.findFirst({ where: { userId, organizationId }, include: { shift: true } });
     if (!employee) {
@@ -253,6 +315,89 @@ class OvertimeService {
         summary: `requested ${plannedMinutes} minute(s) from ${startTime} to ${endTime}.`,
       });
       return { success: true, message: "Overtime request submitted for approval", request };
+    }
+
+    // Employees may request punch-verified OT while a shift is still active.
+    // Fixed shifts count from their eligible OT start; flexible shifts count
+    // from the time the employee submits the request.
+    if (activeShiftRequest === true || flexibleShiftRequest === true) {
+      const dateOnly = await this._attendanceDate(organizationId, date);
+      const today = await getOrgDateOnly(organizationId, new Date());
+      if (!dateOnly || dateOnly.getTime() !== today.getTime() || !endTime) {
+        throw Object.assign(new Error("Select today's date and an expected punch-out time"), { statusCode: 400 });
+      }
+
+      const attendance = await prisma.attendance.findFirst({
+        where: { employeeId: employee.id, organizationId, checkIn: { not: null }, checkOut: null },
+        include: { shift: true },
+        orderBy: { checkIn: "desc" },
+      });
+      if (!attendance) {
+        throw Object.assign(new Error("This option is available only while a shift is running"), { statusCode: 400 });
+      }
+
+      const timezone = await getOrgTimezone(organizationId);
+      const now = new Date();
+      const currentMinutes = getLocalMinutesOfDay(now, timezone);
+      const endMinutes = parseTimeToMinutes(endTime);
+      const shift = attendance.shift || employee.shift;
+      const isFlexibleShift = Boolean(employee.flexiblePunching || shift?.flexiblePunching);
+      let plannedStartTime;
+      let plannedMinutes;
+      const endAbsolute = endMinutes === null
+        ? 0
+        : endMinutes + (endMinutes < currentMinutes && currentMinutes - endMinutes > 5 ? 1440 : 0);
+      if (isFlexibleShift) {
+        const localNow = getZonedParts(now, timezone);
+        plannedStartTime = `${String(localNow.hour).padStart(2, "0")}:${String(localNow.minute).padStart(2, "0")}`;
+        const startAbsolute = currentMinutes;
+        plannedMinutes = endAbsolute - startAbsolute;
+      } else {
+        plannedStartTime = resolveEligibleOvertimeStart(shift);
+        const eligibleMinutes = parseTimeToMinutes(plannedStartTime);
+        const shiftStartMinutes = parseTimeToMinutes(shift?.startTime);
+        const eligibleOffset = isOvernightShift(shift) && eligibleMinutes !== null && shiftStartMinutes !== null && eligibleMinutes < shiftStartMinutes ? 1440 : 0;
+        plannedMinutes = eligibleMinutes === null ? 0 : endAbsolute - eligibleMinutes - eligibleOffset;
+      }
+      const openShiftHours = (now.getTime() - new Date(attendance.checkIn).getTime()) / 3_600_000;
+      if (dateOnly.getTime() !== today.getTime() || openShiftHours < 0 || openShiftHours > 20) {
+        throw Object.assign(new Error("Your active shift is outside the overtime request window"), { statusCode: 400 });
+      }
+      if (!plannedStartTime || endMinutes === null || plannedMinutes <= 0 || plannedMinutes > 20 * 60) {
+        throw Object.assign(new Error(isFlexibleShift
+          ? "Expected punch-out must be after your OT request and within the next 20 hours"
+          : "Expected punch-out must be after your shift's eligible OT start and within the 20-hour request window"), { statusCode: 400 });
+      }
+
+      const existing = await prisma.overtimeRequest.findFirst({
+        where: { organizationId, employeeId: employee.id, attendanceId: attendance.id, status: { in: ["PENDING", "APPROVED"] } },
+      });
+      if (existing) {
+        throw Object.assign(new Error("An overtime request already exists for this shift"), { statusCode: 400 });
+      }
+
+      const request = await prisma.overtimeRequest.create({
+        data: {
+          organizationId,
+          employeeId: employee.id,
+          attendanceId: attendance.id,
+          plannedDate: attendance.date,
+          requestedMinutes: plannedMinutes,
+          plannedStartTime,
+          plannedEndTime: endTime,
+          reason: `SHIFT_PUNCH_OT:${String(reason || "Active shift overtime request").trim()}`,
+          status: "PENDING",
+        },
+        include: { attendance: { select: { id: true, date: true, checkIn: true, checkOut: true } } },
+      });
+
+      void require("./notification.service").notifyReviewersOfRequest({
+        organizationId,
+        employeeId: employee.id,
+        title: "New overtime approval request",
+        summary: `requested up to ${plannedMinutes} minute(s) during an active shift. Punch-out will verify the actual time.`,
+      });
+      return { success: true, message: "Overtime request submitted; punch-out will verify the actual time", request };
     }
 
     if (!requestedMinutes && hours != null) {
@@ -410,7 +555,8 @@ class OvertimeService {
       && request.plannedStartTime
       && plannedDate < requestCreatedDate
     );
-    if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn && !pastPunchBasedRequest) {
+    const flexibleShiftPunchRequest = /^(SHIFT_PUNCH_OT:|FLEXIBLE_SHIFT_OT:)/.test(String(request.reason || ""));
+    if (status === "APPROVED" && request.plannedEndTime && !request.otCheckIn && !pastPunchBasedRequest && !flexibleShiftPunchRequest) {
       const timezone = await getOrgTimezone(organizationId);
       const windowEnd = parseTimeToMinutes(request.plannedEndTime);
       if (windowEnd !== null && getLocalMinutesOfDay(new Date(), timezone) >= windowEnd) {
@@ -449,7 +595,11 @@ class OvertimeService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      if (status === "APPROVED" && (!request.otCheckIn && !request.plannedStartTime || pastPunchBasedRequest)) {
+      if (status === "APPROVED" && (
+        (!request.otCheckIn && !request.plannedStartTime) ||
+        pastPunchBasedRequest ||
+        (flexibleShiftPunchRequest && Boolean(request.attendance?.checkOut))
+      )) {
         await tx.attendance.update({
           where: { id: request.attendanceId },
           data: { overtimeMinutes: finalOtMinutes },
@@ -473,7 +623,9 @@ class OvertimeService {
           status,
           approvedMinutes: status === "APPROVED" ? finalOtMinutes : null,
           reviewedBy: reviewerUserId,
-          reviewNote: reviewNote || null,
+          reviewNote: flexibleShiftPunchRequest
+            ? [request.reviewNote, reviewNote].filter(Boolean).join(" · ") || null
+            : reviewNote || null,
         },
         include: {
           employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
@@ -550,7 +702,7 @@ class OvertimeService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      if (!request.otCheckIn && !request.plannedStartTime) {
+      if (request.attendanceId && !request.otCheckIn && !request.plannedStartTime) {
         await tx.attendance.update({ where: { id: request.attendanceId }, data: { overtimeMinutes: correctedMinutes } });
       }
       const updated = await tx.overtimeRequest.update({

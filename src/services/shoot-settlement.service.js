@@ -33,6 +33,7 @@ const companyWorkingMinutes = (shift) => {
   return Math.max(0, minutes);
 };
 const sumItems = (items) => Array.isArray(items) ? items.reduce((sum, item) => sum + Math.max(0, number(item?.amount)), 0) : 0;
+const hmLabel = (minutes) => `${Math.floor(Math.max(0, minutes) / 60)}h ${Math.max(0, minutes) % 60}m`;
 const travelOtAmountFor = (salary, policy, minutes) => {
   let salaryBase = policy.shootOtSalaryBasis === "MONTHLY_CTC" ? number(salary?.monthlyCtc) : number(salary?.baseSalary);
   // Some employee records only have CTC populated. Keep the auto amount useful
@@ -59,7 +60,7 @@ class ShootSettlementService {
     if (!employee) throw fail("Your employee profile could not be found.", 404);
     const shootDate = dateOnly(body.shootDate);
     if (!shootDate) throw fail("Choose the shoot date.");
-    const shootRequest = await prisma.shootRequest.findFirst({ where: { id: String(body.shootRequestId || ""), organizationId, status: "APPROVED", participants: { some: { employeeId: employee.id } } }, select: { id: true, date: true } });
+    const shootRequest = await prisma.shootRequest.findFirst({ where: { id: String(body.shootRequestId || ""), organizationId, status: "APPROVED", participants: { some: { employeeId: employee.id } } }, select: { id: true, date: true, location: true } });
     if (!shootRequest) throw fail("Only an approved shoot can have a settlement.", 422);
     if (shootDate.getTime() !== new Date(shootRequest.date).getTime()) throw fail("Settlement date must match the approved shoot date.", 422);
     const existing = await prisma.shootSettlement.findUnique({ where: { employeeId_shootRequestId: { employeeId: employee.id, shootRequestId: shootRequest.id } }, select: { id: true, status: true } });
@@ -106,8 +107,8 @@ class ShootSettlementService {
       organizationId, employeeId: employee.id, shootRequestId: shootRequest.id, attendanceId: returnedAttendance.id || null, shootDate, shootStart, shootEnd,
       travelStart, travelEnd,
       travelBranchId: travelCalculation?.branch.id || null,
-      travelLocationName: travelCalculation?.branch.name || null,
-      travelHoursSnapshot: travelCalculation?.travelHours ?? null,
+      travelLocationName: travelCalculation?.branch.name || (travelMinutes > 0 ? shootRequest.location : null),
+      travelHoursSnapshot: travelCalculation?.travelHours ?? (travelMinutes > 0 ? Math.round((travelMinutes / 60) * 100) / 100 : null),
       travelAllowanceAmount: travelCalculation?.allowanceAmount ?? null,
       returnedNextDay, shootMinutes, travelMinutes, shootOvertimeMinutes,
       travelOvertimeMinutes,
@@ -181,7 +182,7 @@ class ShootSettlementService {
     const policy = await policyService.getPolicy(organizationId);
     const submittedExpenseAmount = Math.round(sumItems(row.expenses) * 100) / 100;
     const approvedShootMinutes = Math.min(Math.max(0, Math.round(number(body.approvedShootMinutes, row.shootMinutes))), Math.max(0, row.shootMinutes));
-    const approvedTravelOtMinutes = 0;
+    const approvedTravelOtMinutes = Math.max(0, Number(row.travelMinutes || 0));
     const requestedTravelAllowance = Object.prototype.hasOwnProperty.call(body, "travelAllowanceAmount")
       ? (typeof body.travelAllowanceAmount === "number" ? body.travelAllowanceAmount : Number.NaN)
       : number(row.travelAllowanceAmount);
@@ -200,7 +201,7 @@ class ShootSettlementService {
     const shootOtPay = hourlyRate * (row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0) / 60 * number(policy.shootOtMultiplier, 1.5);
     const finalOtPay = Math.round(shootOtPay * 100) / 100;
     const approved = await prisma.$transaction(async (tx) => {
-      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, travelAllowanceAmount: configuredTravelAllowance, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
+      const updated = await tx.shootSettlement.update({ where: { id }, data: { status: "APPROVED", approvedShootMinutes, approvedShootOtMinutes: row.shootOvertimeStatus === "APPROVED" ? approvedShootOtMinutes : 0, approvedTravelOtMinutes, approvedTravelOtAmount: null, approvedAllowanceAmount, approvedExpenseAmount, travelAllowanceAmount: configuredTravelAllowance, overtimePay: finalOtPay, recoveryLeaveStatus: row.recoveryLeaveRequested && row.recoveryLeaveEligible ? "APPROVED" : null, hrNote: clean(body.reviewNote, 1000) || null, reviewedBy: reviewerUserId, reviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.shootOvertimeStatus === "PENDING" ? "NOT_READY" : "READY" } });
       if (row.recoveryLeaveRequested && row.recoveryLeaveEligible && row.recoveryLeaveDate) {
         const leaveType = await tx.leaveType.upsert({ where: { organizationId_code: { organizationId, code: "RECOVERY" } }, update: { name: "Recovery Leave", isPaid: true, isActive: true }, create: { organizationId, name: "Recovery Leave", code: "RECOVERY", daysAllowed: 365, isPaid: true, isActive: true } });
         const existingLeave = await tx.leaveRequest.findFirst({ where: { organizationId, employeeId: row.employeeId, leaveTypeId: leaveType.id, startDate: row.recoveryLeaveDate, endDate: row.recoveryLeaveDate, reason: { contains: row.id } }, select: { id: true } });
@@ -209,7 +210,7 @@ class ShootSettlementService {
       return updated;
     });
     await audit(organizationId, reviewerUserId, "APPROVE", row, "SHOOT_SETTLEMENT_APPROVED", { approvedShootMinutes, approvedAllowanceAmount, approvedExpenseAmount, configuredTravelAllowance });
-    await notifyEmployee(organizationId, row.employee.userId, "Shoot settlement approved", "Your shoot settlement was approved.");
+    await notifyEmployee(organizationId, row.employee.userId, "Shoot settlement approved", `Your shoot settlement was approved. ${hmLabel(approvedTravelOtMinutes)} of travel time was added to your OT balance.`);
     return approved;
   }
 
@@ -233,7 +234,7 @@ class ShootSettlementService {
     const hourlyRate = salaryBase > 0 ? salaryBase / Number(policy.workingDaysPerMonth || 26) / 8 : 0;
     const overtimePay = body.status === "APPROVED" ? Math.round((hourlyRate * (approvedShootOtMinutes / 60) * number(policy.shootOtMultiplier, 1.5)) * 100) / 100 : 0;
     const nextOverallStatus = body.status;
-    const updated = await prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes: 0, approvedTravelOtAmount: null, overtimePay, shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.status === "APPROVED" ? "READY" : row.payrollStatus } });
+    const updated = await prisma.shootSettlement.update({ where: { id }, data: { overtimeStatus: nextOverallStatus, approvedShootOtMinutes, approvedTravelOtMinutes: Math.max(0, Number(row.approvedTravelOtMinutes ?? row.travelMinutes ?? 0)), approvedTravelOtAmount: null, overtimePay, shootOvertimeStatus: body.status, shootOvertimeReviewNote: reviewNote || null, shootOvertimeReviewedBy: reviewerUserId, shootOvertimeReviewedAt: new Date(), travelOvertimeStatus: "APPROVED", payrollStatus: row.status === "APPROVED" ? "READY" : row.payrollStatus } });
     const approved = body.status === "APPROVED";
     await audit(organizationId, reviewerUserId, approved ? "APPROVE" : "REJECT", row, approved ? "SHOOT_OT_APPROVED" : "SHOOT_OT_REJECTED", { approvedShootOtMinutes, reviewNote });
     await notifyEmployee(organizationId, row.employee?.userId, `Shoot overtime ${approved ? "approved" : "rejected"}`, approved ? "Your shoot overtime was approved." : `Your shoot overtime was rejected. ${reviewNote.slice(0, 300)}`);
