@@ -29,6 +29,7 @@ const notificationService = require("./notification.service");
 const deviceService = require("./device.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
 const { publishAttendanceUpdate } = require("../realtime/chatWs");
+const { calculatePunchVerifiedOtMinutes, resolvePunchVerifiedOtStart } = require("../utils/flexibleShiftOvertime");
 
 const formatLocalTime = (value, timezone = DEFAULT_TIMEZONE) =>
   new Date(value).toLocaleTimeString("en-IN", {
@@ -1095,7 +1096,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
       overtimeRequests: {
         orderBy: { createdAt: "desc" },
         take: 5,
-        select: { id: true, status: true, requestedMinutes: true, approvedMinutes: true, reviewNote: true, otCheckIn: true, otCheckOut: true, plannedStartTime: true, plannedEndTime: true, reason: true },
+        select: { id: true, status: true, requestedMinutes: true, approvedMinutes: true, reviewNote: true, otCheckIn: true, otCheckOut: true, plannedStartTime: true, plannedEndTime: true, reason: true, createdAt: true },
       },
     },
   });
@@ -1115,6 +1116,11 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
       include: {
         shift: true,
         events: { orderBy: { timestamp: "desc" } },
+        overtimeRequests: {
+          orderBy: { createdAt: "desc" },
+          take: 5,
+          select: { id: true, status: true, requestedMinutes: true, approvedMinutes: true, reviewNote: true, otCheckIn: true, otCheckOut: true, plannedStartTime: true, plannedEndTime: true, reason: true, createdAt: true },
+        },
       },
       orderBy: { date: "desc" },
     });
@@ -1399,6 +1405,54 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
         status: metrics.status || attendance.status,
       },
     });
+
+    const flexibleShiftOtRequest = (attendance.overtimeRequests || []).find((request) =>
+      ["PENDING", "APPROVED"].includes(request.status) && /^(SHIFT_PUNCH_OT:|FLEXIBLE_SHIFT_OT:)/.test(String(request.reason || ""))
+    );
+    if (flexibleShiftOtRequest) {
+      const requestStart = resolvePunchVerifiedOtStart({
+        isFlexibleShift: Boolean(employee.flexiblePunching || attendance.shift?.flexiblePunching),
+        requestCreatedAt: flexibleShiftOtRequest.createdAt || checkOutTime,
+        attendanceDate: attendance.date,
+        plannedStartTime: flexibleShiftOtRequest.plannedStartTime,
+        shift,
+        timeZone: timezone,
+      });
+      const actualMinutes = calculatePunchVerifiedOtMinutes({
+        requestedMinutes: flexibleShiftOtRequest.requestedMinutes,
+        requestedAt: requestStart,
+        checkOutAt: checkOutTime,
+        events: attendance.events || [],
+      });
+      const checkoutParts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: timezone,
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(checkOutTime).reduce((parts, part) => {
+        if (part.type === "hour" || part.type === "minute") parts[part.type] = part.value;
+        return parts;
+      }, {});
+      await tx.overtimeRequest.update({
+        where: { id: flexibleShiftOtRequest.id },
+        data: {
+          requestedMinutes: actualMinutes,
+          plannedEndTime: `${checkoutParts.hour}:${checkoutParts.minute}`,
+          ...(actualMinutes === 0
+            ? { status: "REJECTED", approvedMinutes: null, reviewNote: "Punch-out did not verify any overtime from the eligible OT start." }
+            : {
+                ...(flexibleShiftOtRequest.status === "APPROVED"
+                  ? { approvedMinutes: Math.min(Number(flexibleShiftOtRequest.approvedMinutes ?? flexibleShiftOtRequest.requestedMinutes), actualMinutes) }
+                  : {}),
+                reviewNote: `Punch-out verified ${actualMinutes} minute(s).${flexibleShiftOtRequest.status === "APPROVED" ? " HR approval confirmed." : " Awaiting HR approval."}`,
+              }),
+        },
+      });
+      if (actualMinutes > 0 && flexibleShiftOtRequest.status === "APPROVED") {
+        const approvedMinutes = Math.min(Number(flexibleShiftOtRequest.approvedMinutes ?? flexibleShiftOtRequest.requestedMinutes), actualMinutes);
+        await tx.attendance.update({ where: { id: attendance.id }, data: { overtimeMinutes: approvedMinutes } });
+      }
+    }
 
     // Working a rest day, holiday or approved-leave day earns comp-off. This was
     // advertised by the product but never actually credited.

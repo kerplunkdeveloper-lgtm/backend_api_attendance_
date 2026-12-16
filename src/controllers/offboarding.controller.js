@@ -157,6 +157,23 @@ class OffboardingController {
   }
 
   /**
+   * PUT /api/offboarding/:id/details
+   */
+  async editExitDetails(req, res, next) {
+    try {
+      const data = await offboardingService.editExitDetails(
+        req.user.organizationId,
+        req.params.id,
+        req.body,
+        req.user,
+      );
+      return res.status(200).json({ success: true, message: "Exit details updated", data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * POST /api/offboarding/:id/withdraw
    * Employee withdraws their own resignation before it is approved
    */

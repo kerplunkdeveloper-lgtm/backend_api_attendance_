@@ -27,12 +27,21 @@ class OvertimeAllocationService {
         organizationId,
         employeeId,
         status: "APPROVED",
-        attendance: { date: { gte: period.start, lte: period.end } },
-        OR: [
-          // Legacy claims are based on already-recorded attendance minutes.
-          { plannedStartTime: null },
-          // Planned requests count only after the separate OT session closes.
-          { plannedStartTime: { not: null }, otCheckIn: { not: null }, otCheckOut: { not: null } },
+        AND: [
+          {
+            OR: [
+              { attendance: { date: { gte: period.start, lte: period.end } } },
+              { attendanceId: null, plannedDate: { gte: period.start, lte: period.end } },
+            ],
+          },
+          {
+            OR: [
+              // Legacy claims and manager adjustments don't use a separate OT session.
+              { plannedStartTime: null },
+              // Planned requests count only after the separate OT session closes.
+              { plannedStartTime: { not: null }, otCheckIn: { not: null }, otCheckOut: { not: null } },
+            ],
+          },
         ],
       },
       select: { attendanceId: true, approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
@@ -44,10 +53,10 @@ class OvertimeAllocationService {
     });
     const regularMinutes = requests.reduce((sum, row) => row.attendance?.wfhNote?.startsWith("SHOOT:") ? sum : sum + Number(row.approvedMinutes ?? row.requestedMinutes ?? 0), 0) + Number(unrequestedAttendance._sum.overtimeMinutes || 0);
     const settlements = await prisma.shootSettlement.findMany({
-      where: { organizationId, employeeId, status: "APPROVED", payrollStatus: { in: ["READY", "PROCESSED"] }, shootDate: { gte: period.start, lte: period.end } },
-      select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true },
+      where: { organizationId, employeeId, status: "APPROVED", shootDate: { gte: period.start, lte: period.end } },
+      select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true, payrollStatus: true },
     });
-    return { period, approvedMinutes: regularMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0) };
+    return { period, approvedMinutes: regularMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedTravelOtMinutes || 0) + (row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED" ? Number(row.approvedShootOtMinutes || 0) : 0), 0) };
   }
 
   async mine(userId, organizationId, month, year) {

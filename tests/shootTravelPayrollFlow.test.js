@@ -47,12 +47,14 @@ const employee = {
 };
 
 let settlement = null;
+let overtimeAllocation = null;
+let leaveBalanceWrite = null;
 let payrollAttendances = [];
 const branch = { id: branchId, name: "Chennai Test Destination", travelHours: 4 };
 const db = mockPrisma({
   employee: { findFirst: async () => employee, findMany: async () => [employee] },
   travelLocation: { findFirst: async () => branch },
-  shootRequest: { findFirst: async () => ({ id: shootRequestId, date: shootDate }) },
+  shootRequest: { findFirst: async () => ({ id: shootRequestId, date: shootDate, location: "Custom Film Set" }) },
   shootSettlement: {
     findUnique: async () => settlement ? { id: settlement.id, status: settlement.status } : null,
     create: async ({ data }) => { settlement = { id: "settlement-travel-test", ...data }; return settlement; },
@@ -65,14 +67,23 @@ const db = mockPrisma({
   attendance: {
     findFirst: async () => ({ id: "attendance-test", checkIn: new Date("2026-11-15T03:30:00.000Z"), checkOut: new Date("2026-11-15T12:30:00.000Z"), workingMinutes: 540, overtimeMinutes: 0 }),
     findMany: async () => payrollAttendances,
+    aggregate: async () => ({ _sum: { overtimeMinutes: 0 } }),
   },
   leaveRequest: { findMany: async () => [] },
   holiday: { findMany: async () => [] },
   companyLeave: { findMany: async () => [] },
   overtimeRequest: { findMany: async () => [] },
   permissionRequest: { findMany: async () => [] },
-  overtimeAllocation: { findUnique: async () => null },
+  overtimeAllocation: {
+    findUnique: async () => overtimeAllocation,
+    upsert: async ({ create, update }) => { overtimeAllocation = { ...(overtimeAllocation || create), ...update }; return overtimeAllocation; },
+    findFirst: async () => overtimeAllocation,
+    update: async ({ data }) => { overtimeAllocation = { ...overtimeAllocation, ...data }; return overtimeAllocation; },
+  },
+  leaveType: { findFirst: async () => ({ id: "ot-leave-type", isActive: true }), create: async ({ data }) => ({ id: "ot-leave-type", ...data }) },
+  leaveBalance: { upsert: async (args) => { leaveBalanceWrite = args; return { id: "ot-leave-balance", ...args.create }; } },
   payslip: {
+    findFirst: async () => null,
     count: async () => 0,
     findMany: async () => [],
     upsert: async ({ create }) => ({ id: "payslip-travel-test", ...create }),
@@ -90,6 +101,7 @@ installModule(require.resolve("../src/services/loan.service"), { recoverForPayro
 installModule(require.resolve("../src/services/statutory.service"), { monthlyTdsForEmployee: async () => 0 });
 
 const shootService = require("../src/services/shoot-settlement.service");
+const overtimeAllocationService = require("../src/services/overtime-allocation.service");
 const payrollService = require("../src/services/payroll.service");
 const payrollContext = { policy: { ...policy }, lateComingRules: [], todayDate: new Date("2026-12-09T00:00:00.000Z") };
 payrollService._getCalculationContext = async () => payrollContext;
@@ -114,6 +126,9 @@ describe("shoot travel settlement to payroll", () => {
     const approved = await shootService.review(submitted.id, organizationId, reviewerUserId, "MANAGER", { status: "APPROVED" });
     assert.equal(approved.status, "APPROVED");
     assert.equal(approved.payrollStatus, "READY");
+    assert.equal(approved.approvedTravelOtMinutes, 240);
+    const otBalance = await overtimeAllocationService.approvedMinutes(organizationId, employeeId, 11, 2026);
+    assert.equal(otBalance.approvedMinutes, 240);
 
     const payroll = await payrollService.calculateEmployeePayroll(organizationId, employeeId, 11, 2026, {
       policy: { ...policy },
@@ -164,5 +179,32 @@ describe("shoot travel settlement to payroll", () => {
     assert.equal(disabledPayroll.attendanceSummary.overtimeMinutes, 0);
     assert.equal(disabledPayroll.salaryBreakdown.overtimePay, 0);
     payrollAttendances = [];
+  });
+
+  it("credits manually entered travel hours for a custom shoot location to OT balance after HR approval", async () => {
+    const submitted = await shootService.create(employeeUserId, organizationId, {
+      shootRequestId,
+      shootDate: "2026-11-15",
+      shootStart: "2026-11-15T03:30:00.000Z",
+      shootEnd: "2026-11-15T12:30:00.000Z",
+      travelMinutes: 240,
+    });
+
+    assert.equal(submitted.travelMinutes, 240);
+    assert.equal(submitted.travelLocationName, "Custom Film Set");
+    assert.equal(submitted.travelHoursSnapshot, 4);
+
+    const approved = await shootService.review(submitted.id, organizationId, reviewerUserId, "MANAGER", { status: "APPROVED" });
+    assert.equal(approved.approvedTravelOtMinutes, 240);
+    const otBalance = await overtimeAllocationService.approvedMinutes(organizationId, employeeId, 11, 2026);
+    assert.equal(otBalance.approvedMinutes, 240);
+    const pendingAllocation = await overtimeAllocationService.submit(employeeUserId, organizationId, { month: 11, year: 2026, permissionMinutes: 0, leaveMinutes: 240, compOffMinutes: 0 });
+    assert.equal(pendingAllocation.status, "PENDING");
+    const approvedAllocation = await overtimeAllocationService.review(pendingAllocation.id, organizationId, reviewerUserId, "HR", { status: "APPROVED" });
+    assert.equal(approvedAllocation.settledLeaveMinutes, 240);
+    assert.equal(leaveBalanceWrite.create.allocatedDays, 0.5);
+    settlement = null;
+    overtimeAllocation = null;
+    leaveBalanceWrite = null;
   });
 });

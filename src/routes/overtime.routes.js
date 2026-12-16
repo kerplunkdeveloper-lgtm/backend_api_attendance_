@@ -13,6 +13,11 @@ router.use(authenticate);
 router.post("/start", overtimeController.startSession);
 router.patch("/:id/end", overtimeController.endSession);
 router.post("/request", overtimeController.requestOvertime);
+router.post(
+  "/adjustments",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  overtimeController.createManualAdjustment,
+);
 
 // Employee views own OT requests
 router.get("/my", overtimeController.getMyRequests);

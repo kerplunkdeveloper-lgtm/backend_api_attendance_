@@ -43,6 +43,12 @@ router.post(
   offboardingController.reviewResignation,
 );
 
+router.put(
+  "/:id/details",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  offboardingController.editExitDetails,
+);
+
 // 6. Update Department Clearance Item
 router.put(
   "/:id/clearances/:clearanceId",
