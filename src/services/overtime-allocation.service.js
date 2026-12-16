@@ -70,7 +70,13 @@ class OvertimeAllocationService {
       where: { organizationId, employeeId, status: "APPROVED", shootDate: { gte: period.start, lte: period.end } },
       select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true, payrollStatus: true },
     });
-    const adjustmentMinutes = managerAdjustments.reduce((sum, row) => sum + Number(row.approvedMinutes ?? row.requestedMinutes ?? 0), 0);
+    const adjustmentMinutes = managerAdjustments.reduce((sum, row) => {
+      const approved = Number(row.approvedMinutes || 0);
+      // A manager adjustment is an immediate credit. Some older rows stored a
+      // zero approvedMinutes value, so use the credited request amount when it
+      // is missing or zero.
+      return sum + (approved > 0 ? approved : Number(row.requestedMinutes || 0));
+    }, 0);
     return { period, approvedMinutes: regularMinutes + adjustmentMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedTravelOtMinutes || 0) + (row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED" ? Number(row.approvedShootOtMinutes || 0) : 0), 0) };
   }
 
