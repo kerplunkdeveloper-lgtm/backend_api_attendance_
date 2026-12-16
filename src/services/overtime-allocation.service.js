@@ -27,6 +27,9 @@ class OvertimeAllocationService {
         organizationId,
         employeeId,
         status: "APPROVED",
+        // Shoot Travel OT is added to the balance in its own date-scoped query
+        // below so it remains visible even when it has no attendance relation.
+        sourceShootRequestId: null,
         AND: [
           // Manager credits are included by the dedicated query below. Keeping
           // them out of this attendance query avoids losing rows without an
@@ -50,6 +53,16 @@ class OvertimeAllocationService {
       },
       select: { attendanceId: true, approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
     });
+    const travelRequests = await prisma.overtimeRequest.findMany({
+      where: {
+        organizationId,
+        employeeId,
+        status: "APPROVED",
+        sourceShootRequestId: { not: null },
+        plannedDate: { gte: period.start, lte: period.end },
+      },
+      select: { sourceShootRequestId: true, approvedMinutes: true, requestedMinutes: true },
+    });
     const managerAdjustments = await prisma.overtimeRequest.findMany({
       where: {
         organizationId,
@@ -68,7 +81,7 @@ class OvertimeAllocationService {
     const regularMinutes = requests.reduce((sum, row) => row.attendance?.wfhNote?.startsWith("SHOOT:") ? sum : sum + Number(row.approvedMinutes ?? row.requestedMinutes ?? 0), 0) + Number(unrequestedAttendance._sum.overtimeMinutes || 0);
     const settlements = await prisma.shootSettlement.findMany({
       where: { organizationId, employeeId, status: "APPROVED", shootDate: { gte: period.start, lte: period.end } },
-      select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true, payrollStatus: true },
+      select: { shootRequestId: true, approvedShootOtMinutes: true, approvedTravelOtMinutes: true, payrollStatus: true },
     });
     const adjustmentMinutes = managerAdjustments.reduce((sum, row) => {
       const approved = Number(row.approvedMinutes || 0);
@@ -77,7 +90,18 @@ class OvertimeAllocationService {
       // is missing or zero.
       return sum + (approved > 0 ? approved : Number(row.requestedMinutes || 0));
     }, 0);
-    return { period, approvedMinutes: regularMinutes + adjustmentMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedTravelOtMinutes || 0) + (row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED" ? Number(row.approvedShootOtMinutes || 0) : 0), 0) };
+    const travelRequestMinutes = travelRequests.reduce((sum, row) => sum + Number(row.approvedMinutes ?? row.requestedMinutes ?? 0), 0);
+    const travelShootIds = new Set(travelRequests.map((row) => row.sourceShootRequestId).filter(Boolean));
+    const settlementMinutes = settlements.reduce((sum, row) => {
+      // A shoot can have both its auto-created Travel OT request and a legacy
+      // settlement credit. Keep the source-linked OT request as the one credit.
+      const travelMinutes = travelShootIds.has(row.shootRequestId) ? 0 : Number(row.approvedTravelOtMinutes || 0);
+      const shootMinutes = row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED"
+        ? Number(row.approvedShootOtMinutes || 0)
+        : 0;
+      return sum + travelMinutes + shootMinutes;
+    }, 0);
+    return { period, approvedMinutes: regularMinutes + travelRequestMinutes + adjustmentMinutes + settlementMinutes };
   }
 
   async mine(userId, organizationId, month, year) {

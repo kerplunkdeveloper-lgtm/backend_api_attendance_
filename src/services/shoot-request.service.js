@@ -11,6 +11,20 @@ const { DEFAULT_TIMEZONE, getLocalDateOnly } = require("../utils/datetime");
 const MAX = 300;
 const fail = (message, statusCode = 400, code) => { const e = new Error(message); e.statusCode = statusCode; if (code) e.code = code; return e; };
 const clean = (value, max = MAX) => String(value || "").trim().slice(0, max);
+const hmLabel = (minutes) => `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+
+const resolveTravelHours = async (organizationId, location, value) => {
+  const configured = await prisma.travelLocation.findFirst({
+    where: { organizationId, isActive: true, name: { equals: location, mode: "insensitive" } },
+    select: { travelHours: true },
+  });
+  const configuredHours = Number(configured?.travelHours || 0);
+  const hours = configuredHours > 0 ? configuredHours : value == null || value === "" ? 0 : Number(value);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+    throw fail("Enter travel hours between 0.01 and 24. Configured travel locations use their saved travel hours.");
+  }
+  return Math.round(hours * 100) / 100;
+};
 
 const getShootDate = async (organizationId, value) => { const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { timezone: true } }); return getLocalDateOnly(value, org?.timezone || DEFAULT_TIMEZONE); };
 const dateLabel = (date) => new Date(date).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
@@ -21,6 +35,7 @@ class ShootRequestService {
     const date = await getShootDate(organizationId, new Date(body.date));
     if (!body.date || Number.isNaN(date.getTime())) throw fail("A valid shoot date is required.");
     const shootName = clean(body.shootName, 120), location = clean(body.location, 180), note = clean(body.note);
+    const travelHours = await resolveTravelHours(organizationId, location, body.travelHours);
     const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.startTime || "")) ? String(body.startTime) : "00:00";
     const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.endTime || "")) ? String(body.endTime) : "23:59";
     if (!shootName || !location) throw fail("Shoot name and location are required.");
@@ -30,9 +45,9 @@ class ShootRequestService {
     const requestedIds = Array.isArray(body.employeeIds) ? [...new Set(body.employeeIds.map(String).filter(Boolean))] : [requester.id];
     if (!requestedIds.length) throw fail("Select at least one employee for this shoot.");
     if (!requestedIds.includes(requester.id)) requestedIds.unshift(requester.id);
-    const employees = await prisma.employee.findMany({ where: { id: { in: requestedIds }, organizationId, deletedAt: null, status: "ACTIVE" }, select: { id: true, firstName: true, lastName: true, userId: true, user: { select: { role: true } } } });
+    const employees = await prisma.employee.findMany({ where: { id: { in: requestedIds }, organizationId, deletedAt: null, status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } }, select: { id: true, firstName: true, lastName: true, userId: true, user: { select: { role: true } } } });
     if (employees.length !== requestedIds.length) throw fail("One or more selected employees are not active in this organization.", 400);
-    const data = { organizationId, employeeId: requester.id, date, shootName, location, startTime, endTime, note: note || null, status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null, cancellationRequested: false, cancellationRequestedBy: null, cancellationRequestedAt: null, cancellationReviewNote: null };
+    const data = { organizationId, employeeId: requester.id, date, shootName, location, travelHours, startTime, endTime, note: note || null, status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null, cancellationRequested: false, cancellationRequestedBy: null, cancellationRequestedAt: null, cancellationReviewNote: null };
     const request = await prisma.$transaction(async (tx) => {
       const row = await tx.shootRequest.create({ data });
       await tx.shootRequestParticipant.deleteMany({ where: { shootRequestId: row.id } });
@@ -57,26 +72,35 @@ class ShootRequestService {
     const date = await getShootDate(organizationId, new Date(body.date));
     if (!body.date || Number.isNaN(date.getTime())) throw fail("A valid shoot date is required.");
     const shootName = clean(body.shootName, 120), location = clean(body.location, 180), note = clean(body.note);
+    const travelHours = await resolveTravelHours(organizationId, location, body.travelHours);
     const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.startTime || "")) ? String(body.startTime) : "00:00";
     const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.endTime || "")) ? String(body.endTime) : "23:59";
     if (!shootName || !location) throw fail("Shoot name and location are required.");
     if (endTime <= startTime) throw fail("Shoot end time must be after start time.");
     const requestedIds = Array.isArray(body.employeeIds) ? [...new Set(body.employeeIds.map(String).filter(Boolean))] : [existing.employeeId];
     if (!requestedIds.includes(existing.employeeId)) requestedIds.unshift(existing.employeeId);
-    const employees = await prisma.employee.findMany({ where: { id: { in: requestedIds }, organizationId, deletedAt: null, status: "ACTIVE" }, select: { id: true } });
+    const employees = await prisma.employee.findMany({ where: { id: { in: requestedIds }, organizationId, deletedAt: null, status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } }, select: { id: true } });
     if (employees.length !== requestedIds.length) throw fail("One or more selected employees are not active in this organization.");
     return prisma.$transaction(async (tx) => {
-      const row = await tx.shootRequest.update({ where: { id }, data: { date, shootName, location, startTime, endTime, note: note || null } });
+      const row = await tx.shootRequest.update({ where: { id }, data: { date, shootName, location, travelHours, startTime, endTime, note: note || null } });
       await tx.shootRequestParticipant.deleteMany({ where: { shootRequestId: id } });
       await tx.shootRequestParticipant.createMany({ data: requestedIds.map((employeeId) => ({ shootRequestId: id, employeeId })) });
       return tx.shootRequest.findUnique({ where: { id: row.id }, include: { participants: { include: { employee: { select: { id: true, firstName: true, lastName: true } } } } } });
     });
   }
 
-  async participants(organizationId) {
+  async participants(organizationId, excludeUserId) {
+    const requester = excludeUserId
+      ? await prisma.employee.findFirst({ where: { organizationId, userId: excludeUserId, deletedAt: null }, select: { id: true } })
+      : null;
     return prisma.employee.findMany({
-      where: { organizationId, deletedAt: null, status: "ACTIVE" },
-      select: { id: true, firstName: true, lastName: true, employeeCode: true },
+      where: {
+        organizationId,
+        deletedAt: null,
+        status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] },
+        ...(requester ? { id: { not: requester.id } } : {}),
+      },
+      select: { id: true, userId: true, firstName: true, lastName: true, employeeCode: true, branchId: true, branch: { select: { name: true } } },
       orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
     });
   }
@@ -106,10 +130,55 @@ class ShootRequestService {
     if (request.status !== "PENDING") throw fail(`This request was already ${request.status.toLowerCase()}.`, 409);
     if (request.employee?.userId === reviewerUserId) throw fail("You cannot approve your own request.", 403);
     assertShootReviewer(reviewerRole);
-    const updated = await prisma.shootRequest.update({ where: { id }, data: { status: body.status, reviewedBy: reviewerUserId, reviewNote: clean(body.reviewNote), reviewedAt: new Date() } });
-    await audit(organizationId, reviewerUserId, body.status === "APPROVED" ? "APPROVE" : "REJECT", request, `SHOOT_REQUEST_${body.status}`);
+    const travelMinutes = Math.round(Number(request.travelHours || 0) * 60);
+    if (body.status === "APPROVED" && travelMinutes <= 0) {
+      throw fail("Travel hours are required before this shoot can be approved. Ask the employee to update the pending request.", 422);
+    }
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.shootRequest.updateMany({
+        where: { id, organizationId, status: "PENDING" },
+        data: { status: body.status, reviewedBy: reviewerUserId, reviewNote: clean(body.reviewNote), reviewedAt: new Date() },
+      });
+      if (changed.count !== 1) throw fail("This request was already reviewed.", 409);
+      const result = await tx.shootRequest.findUnique({ where: { id } });
+      const action = body.status === "APPROVED" ? "APPROVE" : "REJECT";
+      await tx.auditLog.create({
+        data: {
+          organizationId, userId: reviewerUserId, action, entity: "SHOOT_REQUEST", entityId: request.id,
+          employeeId: request.employeeId, eventType: `SHOOT_REQUEST_${body.status}`,
+          details: JSON.stringify({ shootName: request.shootName, location: request.location, travelHours: Number(request.travelHours || 0) }),
+        },
+      });
+      if (body.status === "APPROVED") {
+        for (const participant of request.participants) {
+          const employeeId = participant.employeeId;
+          const reason = `Travel OT: ${request.shootName} · ${request.location}`;
+          const overtime = await tx.overtimeRequest.upsert({
+            where: { employeeId_sourceShootRequestId: { employeeId, sourceShootRequestId: request.id } },
+            create: {
+              organizationId, employeeId, sourceShootRequestId: request.id, requestedMinutes: travelMinutes,
+              approvedMinutes: travelMinutes, plannedDate: request.date, reason, status: "APPROVED",
+              reviewedBy: reviewerUserId, reviewNote: `Auto-created when shoot request ${request.id} was approved.`,
+            },
+            update: {
+              requestedMinutes: travelMinutes, approvedMinutes: travelMinutes, plannedDate: request.date,
+              reason, status: "APPROVED", reviewedBy: reviewerUserId,
+              reviewNote: `Auto-created when shoot request ${request.id} was approved.`,
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              organizationId, userId: reviewerUserId, employeeId, action: "CREATE", entity: "OVERTIME_REQUEST",
+              entityId: overtime.id, eventType: "TRAVEL_OT_AUTO_CREDITED",
+              details: JSON.stringify({ shootRequestId: request.id, shootName: request.shootName, location: request.location, minutes: travelMinutes, travelHours: Number(request.travelHours) }),
+            },
+          });
+        }
+      }
+      return result;
+    });
     const participantUserIds = request.participants.map((p) => p.employee?.userId);
-    await notify(organizationId, participantUserIds, body.status === "APPROVED" ? "Shoot request approved" : "Shoot request rejected", body.status === "APPROVED" ? `Your shoot request is approved for ${dateLabel(request.date)}. Select Shoot when punching in on that date.` : `Your shoot request was rejected.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`);
+    await notify(organizationId, participantUserIds, body.status === "APPROVED" ? "Shoot request approved" : "Shoot request rejected", body.status === "APPROVED" ? `Your shoot request is approved for ${dateLabel(request.date)}. ${hmLabel(travelMinutes)} of Travel OT was added to your OT total. Select Shoot when punching in on that date.` : `Your shoot request was rejected.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`);
     return updated;
   }
 

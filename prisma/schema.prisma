@@ -320,6 +320,7 @@ model ShootRequest {
   date                    DateTime      @db.Date
   shootName               String
   location                String
+  travelHours             Decimal?      @db.Decimal(5, 2)
   startTime               String // HH:mm, local organization time
   endTime                 String // HH:mm, local organization time
   note                    String?
@@ -563,6 +564,7 @@ model OvertimeRequest {
   id               String        @id @default(uuid())
   organizationId   String
   employeeId       String
+  sourceShootRequestId String?
   attendanceId     String?
   requestedMinutes Int
   approvedMinutes  Int?
@@ -587,6 +589,7 @@ model OvertimeRequest {
   @@index([attendanceId])
   @@index([attendanceId, status])
   @@index([organizationId, employeeId, plannedDate, status])
+  @@unique([employeeId, sourceShootRequestId])
 }
 
 // Monthly employee choice for approved overtime. Only cashMinutes is sent to

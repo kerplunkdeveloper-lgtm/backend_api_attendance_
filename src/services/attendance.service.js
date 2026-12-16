@@ -1708,7 +1708,7 @@ const getBreakDetails = async ({ userId, employeeId, organizationId, attendanceI
  * Also supports marking WEEK_OFF, HOLIDAY, ON_LEAVE without going through
  * the correction request flow.
  */
-const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, date, status, leaveTypeId, checkIn, checkOut, reason }) => {
+const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, date, status, leaveTypeId, checkIn, checkOut, breakMinutes, lunchMinutes, reason }) => {
   const validStatuses = ["PRESENT", "ABSENT", "LATE", "HALF_DAY", "SHORT_HOURS", "ON_LEAVE", "HOLIDAY", "WEEK_OFF", "WORK_FROM_HOME"];
   if (!validStatuses.includes(status)) {
     const error = new Error(`Invalid status. Allowed: ${validStatuses.join(", ")}`);
@@ -1753,6 +1753,18 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
     : null;
   const existingBreakMinutes = Number(existingAttendance?.breakMinutes || 0);
   const existingLunchMinutes = Number(existingAttendance?.lunchMinutes || 0);
+  const validatePauseMinutes = (value, label) => {
+    if (value === undefined || value === null || value === "") return undefined;
+    const minutes = Number(value);
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
+      const error = new Error(`${label} must be a whole number between 0 and 1440`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return minutes;
+  };
+  const correctedBreakMinutes = validatePauseMinutes(breakMinutes, "Break minutes") ?? existingBreakMinutes;
+  const correctedLunchMinutes = validatePauseMinutes(lunchMinutes, "Lunch minutes") ?? existingLunchMinutes;
 
   // Admin corrections enter wall-clock times for the attendance date. For a
   // flexible or overnight shift, an out time earlier than the in time means
@@ -1780,8 +1792,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
       { ...shift, flexiblePunching: isFlexiblePunching(employee, shift) },
       normalizedCheckIn,
       normalizedCheckOut,
-      existingBreakMinutes,
-      { timeZone: timezone, halfDayThresholdMinutes: policy.halfDayThresholdMinutes, lunchMinutes: existingLunchMinutes }
+      correctedBreakMinutes,
+      { timeZone: timezone, halfDayThresholdMinutes: policy.halfDayThresholdMinutes, lunchMinutes: correctedLunchMinutes }
     );
     workingMinutes = metrics.workingMinutes;
     lateMinutes = metrics.lateMinutes;
@@ -1811,8 +1823,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         lateMinutes,
         earlyMinutes,
         overtimeMinutes,
-        breakMinutes: existingBreakMinutes,
-        lunchMinutes: existingLunchMinutes,
+        breakMinutes: correctedBreakMinutes,
+        lunchMinutes: correctedLunchMinutes,
       },
       create: {
         organizationId,
@@ -1827,8 +1839,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         lateMinutes,
         earlyMinutes,
         overtimeMinutes,
-        breakMinutes: existingBreakMinutes,
-        lunchMinutes: existingLunchMinutes,
+        breakMinutes: correctedBreakMinutes,
+        lunchMinutes: correctedLunchMinutes,
       },
     });
 
@@ -1874,6 +1886,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
             status: "APPROVED",
             reviewedBy: adminUserId,
             reviewNote: "Directly corrected by Admin/HR",
+            requestedBreakMinutes: breakMinutes == null || breakMinutes === "" ? undefined : correctedBreakMinutes,
+            requestedLunchMinutes: lunchMinutes == null || lunchMinutes === "" ? undefined : correctedLunchMinutes,
           },
         });
       } else {
@@ -1885,6 +1899,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
             date: targetDate,
             requestedCheckIn: checkIn ? new Date(checkIn) : null,
             requestedCheckOut: checkOut ? new Date(checkOut) : null,
+            requestedBreakMinutes: breakMinutes == null || breakMinutes === "" ? null : correctedBreakMinutes,
+            requestedLunchMinutes: lunchMinutes == null || lunchMinutes === "" ? null : correctedLunchMinutes,
             reason: reason.trim(),
             status: "APPROVED",
             reviewedBy: adminUserId,

@@ -42,6 +42,7 @@ const DEFAULT_EXIT_DOCUMENT_TEMPLATES = {
     paragraph4: "We certify that they have performed their duties to our complete satisfaction and we wish them great success in all their future pursuits.",
     signatoryTitle: "Head of Human Resources",
   },
+  customTemplates: [],
 };
 
 const text = (value, fallback, max) => {
@@ -72,6 +73,20 @@ const normalizeExitDocumentTemplates = (value = {}) => {
       result[key][field] = text(source[key]?.[field], fallback, field.includes("paragraph") || field === "introduction" || field === "closing" ? 1800 : 300);
     }
   }
+  const customTemplates = Array.isArray(source.customTemplates) ? source.customTemplates.slice(0, 20) : [];
+  result.customTemplates = customTemplates.reduce((items, item) => {
+    if (!item || typeof item !== "object" || !/^CUSTOM_[A-Z0-9_-]{1,60}$/.test(String(item.id || ""))) return items;
+    items.push({
+      id: String(item.id),
+      name: text(item.name, "Custom exit document", 80),
+      enabled: item.enabled !== false,
+      title: text(item.title, "Custom Exit Document", 180),
+      subtitle: text(item.subtitle, "Official employee separation document", 240),
+      body: text(item.body, "This document confirms the employee's separation from {{companyName}}.", 6000),
+      signatoryTitle: text(item.signatoryTitle, "Authorized Signatory", 180),
+    });
+    return items;
+  }, []);
   return result;
 };
 
