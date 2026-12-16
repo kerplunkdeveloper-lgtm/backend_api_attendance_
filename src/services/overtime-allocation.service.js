@@ -28,6 +28,10 @@ class OvertimeAllocationService {
         employeeId,
         status: "APPROVED",
         AND: [
+          // Manager credits are included by the dedicated query below. Keeping
+          // them out of this attendance query avoids losing rows without an
+          // attendance relation when the monthly balance is calculated.
+          { NOT: { reason: { startsWith: "Manager adjustment:" } } },
           {
             OR: [
               { attendance: { date: { gte: period.start, lte: period.end } } },
@@ -46,6 +50,16 @@ class OvertimeAllocationService {
       },
       select: { attendanceId: true, approvedMinutes: true, requestedMinutes: true, attendance: { select: { wfhNote: true } } },
     });
+    const managerAdjustments = await prisma.overtimeRequest.findMany({
+      where: {
+        organizationId,
+        employeeId,
+        status: "APPROVED",
+        reason: { startsWith: "Manager adjustment:" },
+        plannedDate: { gte: period.start, lte: period.end },
+      },
+      select: { approvedMinutes: true, requestedMinutes: true },
+    });
     const requestAttendanceIds = [...new Set(requests.map((row) => row.attendanceId))];
     const unrequestedAttendance = await prisma.attendance.aggregate({
       where: { organizationId, employeeId, date: { gte: period.start, lte: period.end }, wfhNote: { not: { startsWith: "SHOOT:" } }, ...(requestAttendanceIds.length ? { id: { notIn: requestAttendanceIds } } : {}) },
@@ -56,7 +70,8 @@ class OvertimeAllocationService {
       where: { organizationId, employeeId, status: "APPROVED", shootDate: { gte: period.start, lte: period.end } },
       select: { approvedShootOtMinutes: true, approvedTravelOtMinutes: true, payrollStatus: true },
     });
-    return { period, approvedMinutes: regularMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedTravelOtMinutes || 0) + (row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED" ? Number(row.approvedShootOtMinutes || 0) : 0), 0) };
+    const adjustmentMinutes = managerAdjustments.reduce((sum, row) => sum + Number(row.approvedMinutes ?? row.requestedMinutes ?? 0), 0);
+    return { period, approvedMinutes: regularMinutes + adjustmentMinutes + settlements.reduce((sum, row) => sum + Number(row.approvedTravelOtMinutes || 0) + (row.payrollStatus === "READY" || row.payrollStatus === "PROCESSED" ? Number(row.approvedShootOtMinutes || 0) : 0), 0) };
   }
 
   async mine(userId, organizationId, month, year) {
