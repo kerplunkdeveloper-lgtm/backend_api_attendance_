@@ -18,6 +18,11 @@ router.post(
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
   overtimeController.createManualAdjustment,
 );
+router.patch(
+  "/adjustments/:id",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  overtimeController.updateManualAdjustment,
+);
 
 // Employee views own OT requests
 router.get("/my", overtimeController.getMyRequests);

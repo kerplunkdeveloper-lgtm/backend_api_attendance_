@@ -659,6 +659,51 @@ class OvertimeService {
     return result;
   }
 
+  /** Update the credited hours and reason on an existing manager adjustment. */
+  async updateManualAdjustment(organizationId, reviewerUserId, requestId, { minutes, reason, reviewerRole }) {
+    const adjustmentMinutes = Number(minutes);
+    const note = String(reason || "").trim().slice(0, 1000);
+    if (!Number.isInteger(adjustmentMinutes) || adjustmentMinutes < 1 || adjustmentMinutes > 1440) {
+      throw Object.assign(new Error("Enter between 1 and 1440 overtime minutes"), { statusCode: 400 });
+    }
+    if (note.length < 3) throw Object.assign(new Error("Enter a reason with at least 3 characters"), { statusCode: 400 });
+    const request = await prisma.overtimeRequest.findFirst({
+      where: { id: requestId, organizationId, status: "APPROVED", reason: { startsWith: "Manager adjustment:" } },
+      include: { employee: { select: { id: true, userId: true, user: { select: { role: true } } } } },
+    });
+    if (!request) throw Object.assign(new Error("Approved manager adjustment not found"), { statusCode: 404 });
+    if (request.employee?.userId === reviewerUserId) throw Object.assign(new Error("You cannot edit your own overtime adjustment"), { statusCode: 403 });
+    assertCanReview(request.employee?.user?.role, reviewerRole);
+
+    const previousMinutes = Number(request.approvedMinutes ?? request.requestedMinutes ?? 0);
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.overtimeRequest.update({
+        where: { id: request.id },
+        data: {
+          requestedMinutes: adjustmentMinutes,
+          approvedMinutes: adjustmentMinutes,
+          reason: `Manager adjustment: ${note}`,
+          reviewNote: note,
+          reviewedBy: reviewerUserId,
+        },
+        include: {
+          employee: { select: { id: true, firstName: true, lastName: true, employeeCode: true } },
+          attendance: { select: { id: true, date: true, overtimeMinutes: true } },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId, userId: reviewerUserId, employeeId: request.employeeId,
+          action: "UPDATE", entity: "OVERTIME_REQUEST", entityId: request.id,
+          eventType: "OVERTIME_MANUAL_ADJUSTMENT_UPDATED",
+          details: JSON.stringify({ previousMinutes, minutes: adjustmentMinutes, date: request.plannedDate, reason: note }),
+        },
+      });
+      return updated;
+    });
+    return { success: true, message: "Manager overtime adjustment updated", request: result };
+  }
+
   /** Correct hours on an already-approved request while retaining an audit trail. */
   async correctApprovedOvertimeRequest(organizationId, requestId, reviewerUserId, { approvedMinutes, reviewNote, reviewerRole }) {
     const request = await prisma.overtimeRequest.findFirst({
