@@ -384,12 +384,13 @@ model AttendancePolicy {
   id                            String   @id @default(uuid())
   organizationId                String   @unique
   workingDaysPerMonth           Int      @default(26) // Used in payroll calculation (Mon-Sat = 26 days)
-  probationMonths               Int      @default(3) // Paid leave and permission eligibility waiting period
+  probationMonths               Int      @default(3) // Eligibility waiting period for paid leave and permissions
   monthlyPaidLeaveDays          Decimal  @default(1.0) @db.Decimal(4, 1) // Paid leave earned each month
   paidLeaveCarryForward         Boolean  @default(true) // Unused monthly paid leave rolls into later months
   otCashPayoutEnabled           Boolean  @default(true) // false: OT not converted to permission/leave is not paid and closes with the month
   monthlyPermissionHours        Decimal  @default(3.0) @db.Decimal(4, 1) // Monthly short-permission allowance
   permissionRequiresProbation   Boolean  @default(true)
+  leaveEligibilityActive        Boolean  @default(true) // Whether paid leave is gated by the probation waiting period
   payrollCycleStartDay          Int      @default(1) // Payroll period start day (1-31)
   payrollCycleEndDay            Int      @default(31) // Payroll period end day (1-31, 31 = last day of month)
   payrollDayBasis               String   @default("ACTUAL_DAYS") // ACTUAL_DAYS, FIXED_30, WORKING_DAYS
@@ -868,6 +869,11 @@ model AIMessage {
   role           String // user | assistant | system
   content        String   @db.Text
   toolName       String?
+  // Result cards and a pending Confirm action, so a restored chat shows them again.
+  metadata       Json?
+  feedback       String? // UP | DOWN
+  feedbackNote   String?
+  feedbackAt     DateTime?
   createdAt      DateTime @default(now())
 
   conversation AIConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -875,6 +881,7 @@ model AIMessage {
 
   @@index([conversationId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([organizationId, feedback, feedbackAt])
 }
 
 model AIKnowledgeDocument {
@@ -958,6 +965,8 @@ model AsyncJob {
   result         Json?
   error          String?
   progress       Int      @default(0)
+  attempts       Int      @default(0)
+  leaseToken     String?
   createdAt      DateTime @default(now())
   startedAt      DateTime?
   completedAt    DateTime?
@@ -969,6 +978,7 @@ model AsyncJob {
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
   @@index([userId, createdAt])
+  @@index([status, startedAt])
 }
 
 model SsoLoginCode {

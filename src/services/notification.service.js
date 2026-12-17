@@ -1109,6 +1109,10 @@ class NotificationService {
       // Trial and plan reminders for company admins: once a day, after 09:30 India time.
       await this.runDailySubscriptionReminders();
 
+      // AI exception briefing for reviewers, once a day per organization. A
+      // failure here must not hold up the webhook deliveries below.
+      await require("./ai-briefing.service").sendDailyBriefings().catch((err) => console.error("[AIBriefing] Sweep failed:", err.message));
+
       // Process webhook deliveries with exponential backoff
       const processed = await processDueDeliveries(10);
       if (processed > 0) {

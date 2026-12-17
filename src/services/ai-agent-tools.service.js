@@ -164,7 +164,7 @@ async function getAttendancePunchDetails(user, args = {}) {
 async function getEmployeeLeaveHistory(user, args = {}) {
   const employee = await getEmployee(user, args);
   const status = args.status ? text(args.status, 30).toUpperCase() : undefined;
-  const requests = await prisma.leaveRequest.findMany({ where: { organizationId: user.organizationId, employeeId: employee.id, ...(status ? { status } : {}) }, select: { startDate: true, endDate: true, totalDays: true, status: true, reason: true, reviewNote: true, leaveType: { select: { name: true, code: true, isPaid: true } } }, orderBy: { startDate: "desc" }, take: 100 });
+  const requests = await prisma.leaveRequest.findMany({ where: { organizationId: user.organizationId, employeeId: employee.id, ...(status ? { status } : {}) }, select: { id: true, startDate: true, endDate: true, totalDays: true, status: true, reason: true, reviewNote: true, leaveType: { select: { name: true, code: true, isPaid: true } } }, orderBy: { startDate: "desc" }, take: 100 });
   return { employee: { employeeCode: employee.employeeCode, name: `${employee.firstName} ${employee.lastName || ""}`.trim() }, requests: serialise(requests) };
 }
 

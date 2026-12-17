@@ -5,10 +5,18 @@ const router = express.Router();
 router.use(authenticate);
 router.get("/status", controller.status);
 router.post("/chat", controller.chat);
+router.post("/chat/stream", controller.chatStream);
 router.get("/people", controller.people);
 router.get("/conversations", controller.conversations);
 router.get("/conversations/:id", controller.messages);
 router.delete("/conversations/:id", controller.removeConversation);
+// Confirm-before-write: the model only prepares; these run or drop one prepared action.
+router.post("/actions/prepare", controller.prepareAction);
+router.post("/actions/confirm", controller.confirmAction);
+router.post("/actions/cancel", controller.cancelAction);
+router.post("/messages/:id/feedback", controller.feedback);
+router.get("/admin/overview", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.adminOverview);
+router.put("/admin/settings", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN"), controller.updateSettings);
 router.get("/knowledge/documents", controller.knowledge);
 router.post("/knowledge/documents", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.createKnowledge);
 router.delete("/knowledge/documents/:id", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), controller.removeKnowledge);

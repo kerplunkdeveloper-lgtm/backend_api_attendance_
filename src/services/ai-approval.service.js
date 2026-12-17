@@ -153,7 +153,7 @@ async function reviewApproval(user, args = {}) {
     "REJECTED",
   ].includes(status)) throw fail("Status must be APPROVED or REJECTED.");
   if (status === "REJECTED" && !String(args.reviewNote || "").trim()) throw fail("A rejection reason is required.");
-  if (args.confirmation !== "CONFIRM") return { requiresConfirmation: true, type, requestId, status, message: `I found a ${type} request ${requestId}. Reply CONFIRM to ${status === "APPROVED" ? "approve" : "reject"} this one request.` };
+  if (args.confirmation !== "CONFIRM") return { requiresConfirmation: true, type, requestId, status, message: `I found a ${type} request ${requestId}. Press Confirm (or reply CONFIRM) to ${status === "APPROVED" ? "approve" : "reject"} this one request.` };
 
   const organizationId = user.organizationId;
   const reviewNote = String(args.reviewNote || "").trim().slice(0, 1000) || undefined;
