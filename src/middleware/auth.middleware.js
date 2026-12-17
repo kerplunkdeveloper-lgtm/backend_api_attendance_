@@ -184,13 +184,44 @@ const authenticate = async (req, res, next) => {
 
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
-      include: {
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        organizationId: true,
+        isActive: true,
+        twoFactorEnabledAt: true,
         organization: organizationWithSubscription,
         employee: {
-          include: {
-            branch: true,
-            shift: true,
-            department: true,
+          select: {
+            id: true,
+            userId: true,
+            deletedAt: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            status: true,
+            designation: true,
+            dateOfJoining: true,
+            departmentId: true,
+            branchId: true,
+            shiftId: true,
+            branch: { select: { id: true, name: true } },
+            department: { select: { id: true, name: true } },
+            shift: {
+              select: {
+                id: true,
+                name: true,
+                startTime: true,
+                endTime: true,
+                totalWorkingMinutes: true,
+                breakIncluded: true,
+                breakMinutes: true,
+                lunchIncluded: true,
+                lunchMinutes: true,
+                workingDays: true,
+              },
+            },
           },
         },
       },

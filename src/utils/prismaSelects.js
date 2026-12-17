@@ -41,6 +41,7 @@ const policySelect = {
   otCashPayoutEnabled: true,
   monthlyPermissionHours: true,
   permissionRequiresProbation: true,
+  leaveEligibilityActive: true,
   payrollCycleStartDay: true,
   payrollCycleEndDay: true,
   payrollDayBasis: true,

@@ -24,6 +24,7 @@ const TENANT_MODELS = new Set([
   "AppraisalCycle", "AppraisalReview", "OrgApiKey", "WebhookEndpoint",
   "WebhookDelivery", "Announcement", "CompanyPolicy",
   "TravelAllowanceRequest", "TravelLocation",
+  "AsyncJob",
 ]);
 
 const FILTER_OPERATIONS = new Set([

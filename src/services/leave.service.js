@@ -241,7 +241,7 @@ class LeaveService {
     const eligibleFrom = probationEligibleFrom(joinedAt || new Date(), Number(policy.probationMonths || 0));
     const now = new Date();
     const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
-    const leaveEligibilityActive = policy.leaveEligibilityActive ?? policy.permissionRequiresProbation;
+    const leaveEligibilityActive = policy.leaveEligibilityActive ?? true;
     const eligible = !leaveEligibilityActive || today >= eligibleFrom;
     const remainingDays = eligible ? 0 : Math.max(0, Math.ceil((eligibleFrom - today) / 86400000));
     return {

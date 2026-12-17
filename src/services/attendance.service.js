@@ -643,6 +643,13 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
   let isBypassed = false;
   let bypassReason = null;
 
+  if (workMode === "OFFICE" && !employee.branch) {
+    const error = new Error("Your work location is not assigned. Ask HR to assign your branch before punching in at the office.");
+    error.statusCode = 403;
+    error.code = "EMPLOYEE_BRANCH_REQUIRED";
+    throw error;
+  }
+
   if (skipGeofence) {
     isBypassed = true;
     bypassReason = source === "BIOMETRIC" ? "BIOMETRIC_DEVICE" : "DEVICE";
@@ -662,33 +669,14 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
     }
   }
 
-  // Multi-branch roaming fallback
-  const allBranches = await prisma.branch.findMany({ where: { organizationId } });
-  const branchesWithCoords = allBranches.filter(hasCoordinatePair);
+  // Office punches are checked only against the employee's assigned branch.
+  // Employees cannot roam to another company branch by presenting its GPS location.
+  const branchesWithCoords = employee.branch && hasCoordinatePair(employee.branch)
+    ? [employee.branch]
+    : [];
 
-  if (!geofenceResult || (!geofenceResult.isInside && !geofenceResult.bypassed)) {
-    for (const b of branchesWithCoords) {
-      try {
-        const check = verifyGeofence(
-          { latitude, longitude },
-          { latitude: b.latitude, longitude: b.longitude, radiusMeters: b.radiusMeters }
-        );
-        if (check.isInside || check.bypassed) {
-          matchedBranch = b;
-          geofenceResult = check;
-          if (check.bypassed) {
-            isBypassed = true;
-            bypassReason = "NO_BRANCH_GPS";
-          }
-          break;
-        }
-      } catch {
-        // try next branch
-      }
-    }
-  }
-
-  // If neither the employee branch nor any organization branch has GPS coordinates configured:
+  // If the employee's assigned branch has no GPS coordinates, keep the existing
+  // non-strict fallback while strict geofencing is rejected below.
   if (!hasCoordinatePair(matchedBranch) && branchesWithCoords.length === 0) {
     isBypassed = true;
     bypassReason = "NO_BRANCH_GPS_CONFIGURED";
@@ -705,8 +693,20 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
   // through as a bypass, so denying location permission defeated the rule.
   const isSpecialWorkMode = SPECIAL_WORK_MODES.includes(workMode);
   const isAnyTimeShift = flexiblePunching;
-  const officeModeRequiresGeofence = workMode === "OFFICE" && branchesWithCoords.length > 0 && !isAnyTimeShift;
-  if ((policy.geofenceStrict || officeModeRequiresGeofence) && !skipGeofence && !isSpecialWorkMode && !isAnyTimeShift) {
+  const officeModeRequiresGeofence = workMode === "OFFICE" && branchesWithCoords.length > 0;
+  if (
+    workMode === "OFFICE" &&
+    !skipGeofence &&
+    !isSpecialWorkMode &&
+    policy.geofenceStrict &&
+    branchesWithCoords.length === 0
+  ) {
+    const error = new Error("Your assigned branch does not have a geofence configured. Ask HR to update its location before punching in.");
+    error.statusCode = 403;
+    error.code = "ASSIGNED_BRANCH_GEOFENCE_REQUIRED";
+    throw error;
+  }
+  if ((policy.geofenceStrict || officeModeRequiresGeofence) && !skipGeofence && !isSpecialWorkMode) {
     const rejection = officeOnlyRejection({ latitude, longitude, accuracy, branches: branchesWithCoords, allowWfh: policy.allowWfh });
     if (rejection) {
       const error = new Error(rejection.message);

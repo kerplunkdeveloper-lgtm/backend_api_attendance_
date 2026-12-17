@@ -1229,15 +1229,8 @@ const updateMyProfile = async (organizationId, userId, data, actorRole = "EMPLOY
   if (effectiveBirth && effectiveJoining && effectiveJoining < effectiveBirth) {
     throw badRequest("Date of joining cannot be before date of birth.");
   }
-  const canEditBranch = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"].includes(actorRole);
-  if (data.branchId !== undefined && !canEditBranch) {
-    throw badRequest("Only admins, HR, and managers can change the work location.");
-  }
-  if (data.branchId) {
-    const branch = await prisma.branch.findFirst({
-      where: { id: String(data.branchId), organizationId },
-    });
-    if (!branch) throw new Error("Branch not found in this organization");
+  if (data.branchId !== undefined) {
+    throw badRequest("Your assigned work location can only be changed by HR or an admin from the employee record.");
   }
   const avatarToSet = data.avatarUrl !== undefined ? data.avatarUrl : (
     data.profileImage !== undefined ? data.profileImage : (
@@ -1275,9 +1268,6 @@ const updateMyProfile = async (organizationId, userId, data, actorRole = "EMPLOY
         ...(data.bankName !== undefined ? { bankName: data.bankName ? String(data.bankName).trim() : null } : {}),
         ...(identity.bankAccountNumber !== undefined ? { bankAccountNumber: identity.bankAccountNumber } : {}),
         ...(identity.bankIfsc !== undefined ? { bankIfsc: identity.bankIfsc } : {}),
-          ...(data.branchId !== undefined
-            ? { branchId: data.branchId ? String(data.branchId) : null }
-            : {}),
       },
       include: { branch: true, department: true, shift: true, user: { select: { id: true, email: true, role: true, avatarUrl: true, avatarStorageKey: true } } },
     });

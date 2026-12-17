@@ -32,6 +32,7 @@ const DEFAULT_POLICY = {
   otCashPayoutEnabled: true,
   monthlyPermissionHours: 3,
   permissionRequiresProbation: true,
+  leaveEligibilityActive: true,
   payrollCycleStartDay: 1,
   payrollCycleEndDay: 31,
   payrollDayBasis: "ACTUAL_DAYS",
@@ -127,7 +128,8 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   paidLeaveCarryForward: Boolean(policy?.paidLeaveCarryForward ?? DEFAULT_POLICY.paidLeaveCarryForward),
   otCashPayoutEnabled: Boolean(policy?.otCashPayoutEnabled ?? DEFAULT_POLICY.otCashPayoutEnabled),
   monthlyPermissionHours: Number(policy?.monthlyPermissionHours ?? DEFAULT_POLICY.monthlyPermissionHours),
-  leaveEligibilityActive: Boolean(policy?.permissionRequiresProbation ?? true),
+  // Older databases do not have the independent paid-leave toggle yet.
+  leaveEligibilityActive: Boolean(policy?.leaveEligibilityActive ?? policy?.permissionRequiresProbation ?? DEFAULT_POLICY.leaveEligibilityActive),
   shootRecoveryEnabled: Boolean(policy?.shootRecoveryEnabled ?? DEFAULT_POLICY.shootRecoveryEnabled),
   shootRecoveryThresholdMinutes: Number(policy?.shootRecoveryThresholdMinutes ?? DEFAULT_POLICY.shootRecoveryThresholdMinutes),
   shootTravelOtEnabled: Boolean(policy?.shootTravelOtEnabled ?? DEFAULT_POLICY.shootTravelOtEnabled),
@@ -239,7 +241,7 @@ class PolicyService {
     if (otCashPayoutEnabled !== undefined) payload.otCashPayoutEnabled = parseBoolean(otCashPayoutEnabled);
     if (monthlyPermissionHours !== undefined) payload.monthlyPermissionHours = boundedNumber("Monthly permission hours", monthlyPermissionHours, { min: 0, max: 100 });
     if (permissionRequiresProbation !== undefined) payload.permissionRequiresProbation = parseBoolean(permissionRequiresProbation);
-    if (leaveEligibilityActive !== undefined) payload.permissionRequiresProbation = parseBoolean(leaveEligibilityActive);
+    if (leaveEligibilityActive !== undefined) payload.leaveEligibilityActive = parseBoolean(leaveEligibilityActive);
     if (payrollCycleStartDay !== undefined) payload.payrollCycleStartDay = normalizeCycleDay(payrollCycleStartDay, DEFAULT_POLICY.payrollCycleStartDay);
     if (payrollCycleEndDay !== undefined) payload.payrollCycleEndDay = normalizeCycleDay(payrollCycleEndDay, DEFAULT_POLICY.payrollCycleEndDay);
     if (payrollDayBasis !== undefined) payload.payrollDayBasis = normalizeDayBasis(payrollDayBasis, DEFAULT_POLICY.payrollDayBasis);
@@ -346,6 +348,7 @@ class PolicyService {
       } catch (error) {
         if (error?.code !== "P2022") throw error;
         const legacyPayload = { ...payload };
+        delete legacyPayload.leaveEligibilityActive;
         delete legacyPayload.shootRecoveryEnabled;
         delete legacyPayload.shootRecoveryThresholdMinutes;
         delete legacyPayload.shootTravelOtEnabled;
