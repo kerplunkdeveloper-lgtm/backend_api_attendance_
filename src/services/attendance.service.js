@@ -1825,6 +1825,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         overtimeMinutes,
         breakMinutes: correctedBreakMinutes,
         lunchMinutes: correctedLunchMinutes,
+        breakDeductionEnabledSnapshot: Boolean(policy.breakDeductionEnabled),
+        lunchDeductionEnabledSnapshot: Boolean(policy.lunchDeductionEnabled),
       },
       create: {
         organizationId,
@@ -1841,6 +1843,8 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
         overtimeMinutes,
         breakMinutes: correctedBreakMinutes,
         lunchMinutes: correctedLunchMinutes,
+        breakDeductionEnabledSnapshot: Boolean(policy.breakDeductionEnabled),
+        lunchDeductionEnabledSnapshot: Boolean(policy.lunchDeductionEnabled),
       },
     });
 
