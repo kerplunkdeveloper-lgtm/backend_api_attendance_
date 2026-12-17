@@ -369,6 +369,7 @@ class CorrectionService {
     const previous = status === "APPROVED" && prisma.attendance?.findFirst
       ? await prisma.attendance.findFirst({ where: { organizationId, employeeId: correction.employeeId, date: correction.date }, select: { status: true, checkIn: true, checkOut: true, breakMinutes: true, lunchMinutes: true, workingMinutes: true, lateMinutes: true, earlyMinutes: true, overtimeMinutes: true } })
       : null;
+    const approvalPolicy = status === "APPROVED" ? await getPolicy(organizationId) : null;
 
     const reviewed = await prisma.$transaction(async (tx) => {
       // If approved, update target Attendance record
@@ -403,7 +404,7 @@ class CorrectionService {
               checkIn,
               checkOut,
               breakMinutes,
-              { timeZone, lunchMinutes, halfDayThresholdMinutes: (await getPolicy(organizationId)).halfDayThresholdMinutes },
+              { timeZone, lunchMinutes, halfDayThresholdMinutes: approvalPolicy.halfDayThresholdMinutes },
             )
           : null;
 
@@ -458,6 +459,8 @@ class CorrectionService {
             breakMinutes,
             lunchMinutes,
             status: attendanceStatus,
+            breakDeductionEnabledSnapshot: Boolean(approvalPolicy.breakDeductionEnabled),
+            lunchDeductionEnabledSnapshot: Boolean(approvalPolicy.lunchDeductionEnabled),
           },
           create: {
             organizationId,
@@ -474,6 +477,8 @@ class CorrectionService {
             breakMinutes,
             lunchMinutes,
             status: attendanceStatus,
+            breakDeductionEnabledSnapshot: Boolean(approvalPolicy.breakDeductionEnabled),
+            lunchDeductionEnabledSnapshot: Boolean(approvalPolicy.lunchDeductionEnabled),
           },
         });
 
