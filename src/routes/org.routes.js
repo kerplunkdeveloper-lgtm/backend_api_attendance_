@@ -21,7 +21,7 @@ router.get("/exit-document-assets/stamp-file", (req, res, next) => orgController
 router.get("/exit-document-assets/background-file", (req, res, next) => orgController.getExitDocumentAsset(req, res, "background"));
 router.get("/exit-document-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.getExitDocumentTemplates);
 router.put("/exit-document-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.updateExitDocumentTemplates);
-router.post("/exit-document-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), imageUploader(1).single("file"), handleUploadErrors, orgController.uploadExitDocumentAsset);
+router.post("/exit-document-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), imageUploader(5).single("file"), handleUploadErrors, orgController.uploadExitDocumentAsset);
 router.delete("/exit-document-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.removeExitDocumentAsset);
 router.get("/offer-letter-template", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), orgController.getOfferLetterTemplate);
 router.put("/offer-letter-template", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), orgController.updateOfferLetterTemplate);
