@@ -30,3 +30,41 @@ test("presented S3 image references use tenant-authorized file routes", () => {
   assert.equal(presented.branding.stampImageUrl, "https://res.cloudinary.com/example/image/upload/stamp.png");
   assert.equal(JSON.stringify(presented).includes("private-bucket"), false);
 });
+
+test("experience certificate keeps an editable body and closing label", () => {
+  const template = normalizeExitDocumentTemplates({
+    EXPERIENCE_LETTER: {
+      body: "Service from {{joiningDate}} to {{lastWorkingDay}}.\n\nWe wish {{employeeName}} success.",
+      closingLabel: "For {{companyName}} Board,",
+    },
+  });
+
+  assert.match(template.EXPERIENCE_LETTER.body, /We wish \{\{employeeName\}\} success/);
+  assert.equal(template.EXPERIENCE_LETTER.closingLabel, "For {{companyName}} Board,");
+  assert.equal(template.EXPERIENCE_LETTER.signatorySubtitle, "{{companyName}}");
+  assert.equal(normalizeExitDocumentTemplates({ EXPERIENCE_LETTER: { paragraph4: "" } }).EXPERIENCE_LETTER.paragraph4, "");
+});
+
+test("custom templates added in settings survive normalization for offboarding", () => {
+  const template = normalizeExitDocumentTemplates({
+    customTemplates: [{
+      id: "CUSTOM_MA5R9X_ABC123",
+      name: "Custom Service Letter",
+      enabled: true,
+      title: "Employment Confirmation",
+      subtitle: "Official copy",
+      body: "{{employeeName}} worked at {{companyName}}.",
+      signatoryTitle: "HR Manager",
+    }],
+  });
+
+  assert.deepEqual(template.customTemplates, [{
+    id: "CUSTOM_MA5R9X_ABC123",
+    name: "Custom Service Letter",
+    enabled: true,
+    title: "Employment Confirmation",
+    subtitle: "Official copy",
+    body: "{{employeeName}} worked at {{companyName}}.",
+    signatoryTitle: "HR Manager",
+  }]);
+});

@@ -1,4 +1,4 @@
-const { assertCanReview, visibleToReviewer } = require("../utils/approvalChain");
+const { assertCanReviewLeave, visibleToLeaveReviewer } = require("../utils/approvalChain");
 const { companyLeaveDateKeys } = require("./leave-calendar.service");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const prisma = require("../config/database");
@@ -12,8 +12,8 @@ const policyService = require("./policy.service");
 const webhookService = require("./webhook.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
 
-// HR has the same employee-leave management access as a manager. Approval-chain
-// rules still keep requests raised by HR/admin accounts admin-only.
+// HR has the same employee-leave management access as a manager. HR and Finance
+// leave requests can also be reviewed by HR; self-review stays blocked.
 const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
 
 /** Statuses that still occupy leave balance and block an overlapping request. */
@@ -875,6 +875,7 @@ class LeaveService {
       employeeId: employee.id,
       title: "New leave request",
       summary: `applied for ${request.leaveType?.name || "leave"} from ${toDateKey(request.startDate)} to ${toDateKey(request.endDate)} (${calculatedDays} day${Number(calculatedDays) === 1 ? "" : "s"}${request.halfDayPeriod ? `, ${request.halfDayPeriod.toLowerCase()} half` : ""}).`,
+      ...(["HR", "FINANCE_PAYROLL_ADMIN"].includes(actorRole) ? { reviewerRoles: ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"] } : {}),
     });
 
     return request;
@@ -932,7 +933,7 @@ class LeaveService {
    */
   async getAllLeaveRequests(organizationId, query = {}, reviewerRole = "COMPANY_ADMIN") {
     const { status, employeeId, year = new Date().getFullYear(), page = 1, limit = 50 } = query;
-    const where = { organizationId, ...visibleToReviewer(reviewerRole) };
+    const where = { organizationId, ...visibleToLeaveReviewer(reviewerRole) };
 
     if (status && status !== "ALL") {
       where.status = status;
@@ -1185,7 +1186,7 @@ class LeaveService {
       throw error;
     }
 
-    assertCanReview(request.employee?.user?.role, reviewerRole);
+    assertCanReviewLeave(request.employee?.user?.role, reviewerRole);
 
     // Approving your own request defeats the point of an approval workflow.
     if (request.employee?.userId && request.employee.userId === reviewerUserId) {

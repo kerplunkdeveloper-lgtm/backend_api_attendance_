@@ -65,6 +65,8 @@ describe("punching in on a day off", () => {
   beforeEach(() => {
     // Freeze the clock a few seconds after the punch time: a punch cannot be dated in the future.
     mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-26T09:50:05.000Z") });
+    employee.branchId = null;
+    employee.branch = null;
     leave = null;
     holiday = null;
     companyLeave = null;
@@ -76,6 +78,9 @@ describe("punching in on a day off", () => {
   afterEach(() => mock.timers.reset());
 
   it("an ordinary working day is checked for lateness", async () => {
+    employee.branchId = "branch-1";
+    employee.branch = { id: "branch-1", name: "Main Office", latitude: null, longitude: null, radiusMeters: 200 };
+
     const res = await checkIn({ latitude: 11.9416, longitude: 79.8083, userId: "user-1", organizationId: "org-1", workMode: "OFFICE", timestamp: MONDAY_LATE, actorRole: "COMPANY_ADMIN", skipGeofence: true });
     assert.equal(res.attendance.status, "LATE");
     assert.ok(res.attendance.lateMinutes > 0);

@@ -36,11 +36,14 @@ const DEFAULT_EXIT_DOCUMENT_TEMPLATES = {
   EXPERIENCE_LETTER: {
     title: "Service & Experience Certificate",
     subtitle: "To Whomsoever It May Concern",
+    body: "",
     paragraph1: "This is to certify that {{employeeName}} (Employee ID: {{employeeCode}}) was gainfully employed with {{companyName}} from {{joiningDate}} to {{lastWorkingDay}}.",
     paragraph2: "At the time of leaving the organization, {{employeeName}} was holding the position of {{designation}} in the {{department}} department, operating out of our {{branch}} office.",
     paragraph3: "During their tenure of employment with us, we observed them to be diligent, sincere, result-oriented, and professional in their conduct. Their character and commitment towards assigned responsibilities have been exemplary.",
     paragraph4: "We certify that they have performed their duties to our complete satisfaction and we wish them great success in all their future pursuits.",
+    closingLabel: "For {{companyName}},",
     signatoryTitle: "Head of Human Resources",
+    signatorySubtitle: "{{companyName}}",
   },
   customTemplates: [],
 };
@@ -70,7 +73,11 @@ const normalizeExitDocumentTemplates = (value = {}) => {
   for (const key of ["FF_STATEMENT", "CLEARANCE_CERTIFICATE", "RELIEVING_LETTER", "EXPERIENCE_LETTER"]) {
     result[key] = {};
     for (const [field, fallback] of Object.entries(DEFAULT_EXIT_DOCUMENT_TEMPLATES[key])) {
-      result[key][field] = text(source[key]?.[field], fallback, field.includes("paragraph") || field === "introduction" || field === "closing" ? 1800 : 300);
+      const value = source[key]?.[field];
+      const contentField = field.includes("paragraph") || field === "introduction" || field === "closing" || field === "body";
+      result[key][field] = contentField && typeof value === "string" && !value.trim()
+        ? ""
+        : text(value, fallback, contentField ? 6000 : 300);
     }
   }
   const customTemplates = Array.isArray(source.customTemplates) ? source.customTemplates.slice(0, 20) : [];
