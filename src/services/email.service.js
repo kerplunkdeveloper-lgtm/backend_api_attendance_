@@ -5,23 +5,57 @@ const { generateOfferLetterPdf } = require("./offer-letter-pdf.service");
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 
-const getEmailLogoUrl = (value) => {
+const { isPublicHttpsUrl } = require("../utils/emailAssets");
+
+/** Cloudinary logos are resized for email; every logo must be a public https link. */
+const getEmailLogo = (value) => {
   const raw = String(value || "").trim();
-  if (!/^https:\/\/[^\s"'<>]+$/i.test(raw)) return null;
+  if (!isPublicHttpsUrl(raw)) return null;
   if (/res\.cloudinary\.com\/[^/]+\/image\/upload\//i.test(raw)) {
-    return raw.replace(
-      /\/image\/upload\//i,
-      "/image/upload/f_auto,q_auto,w_320,h_120,c_fit/",
-    );
+    return raw.replace(/\/image\/upload\//i, "/image/upload/f_auto,q_auto,w_360,h_140,c_fit/");
   }
   return raw;
 };
 
-const getEmailLogo = (value) => {
-  const url = getEmailLogoUrl(value);
-  if (!url) return null;
-  return url;
+const SUPPORT_EMAIL = () => String(process.env.SUPPORT_EMAIL || "support@goclocked.com").trim();
+
+/**
+ * The message bodies below are written with a few shared class names. Mail apps (Gmail
+ * especially) drop or rewrite <style> blocks, so each class is copied into a style
+ * attribute before sending. Existing inline styles are kept and win.
+ */
+const CLASS_STYLES = {
+  text: "font-size:15px;line-height:1.65;color:#475569;margin:0 0 18px 0;",
+  "info-card": "background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;padding:16px 20px;margin:20px 0;",
+  "info-row": "display:table;width:100%;table-layout:fixed;padding:8px 0;border-bottom:1px solid #e8edf3;font-size:14px;",
+  "info-label": "display:table-cell;color:#64748b;font-weight:500;width:42%;vertical-align:top;padding-right:10px;",
+  "info-value": "display:table-cell;color:#0f172a;font-weight:600;text-align:right;width:58%;vertical-align:top;word-break:break-word;",
+  btn: "display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:10px;font-weight:600;font-size:15px;text-align:center;",
 };
+
+const inlineClassStyles = (html) =>
+  String(html || "").replace(/<([a-z][a-z0-9]*)\b([^>]*?)>/gi, (whole, tag, attrs) => {
+    const classMatch = /\sclass="([^"]*)"/i.exec(attrs);
+    if (!classMatch) return whole;
+    const base = classMatch[1].split(/\s+/).map((name) => CLASS_STYLES[name] || "").join("");
+    if (!base) return whole;
+    const styleMatch = /\sstyle="([^"]*)"/i.exec(attrs);
+    const merged = base + (styleMatch ? styleMatch[1] : "");
+    const withoutStyle = styleMatch ? attrs.replace(styleMatch[0], "") : attrs;
+    return `<${tag}${withoutStyle} style="${merged.replace(/"/g, "'")}">`;
+  });
+
+/** Plain-text twin of an HTML email; mail filters score messages without one lower. */
+const htmlToText = (html) =>
+  String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<a\s[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => `${label.replace(/<[^>]+>/g, "").trim()} (${href})`)
+    .replace(/<\/(p|div|h1|h2|li|tr)>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&rarr;/g, "->").replace(/&mdash;/g, "-").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n")
+    .trim();
 
 class EmailService {
   constructor() {
@@ -29,86 +63,79 @@ class EmailService {
   }
 
   /**
-   * Generates modern, responsive Clocked HTML email template
+   * Responsive HTML shell shared by every message. Built from tables with inline styles so it
+   * renders the same in Gmail, Outlook and Apple Mail, including the logo and profile photo.
    */
-  async buildHtmlTemplate({ title, badge, badgeColor = "#2563eb", contentHtml, ctaText, ctaUrl, companyName, companyLogoUrl }) {
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  async buildHtmlTemplate({ title, badge, badgeColor = "#2563eb", contentHtml, ctaText, ctaUrl, companyName, companyLogoUrl, profileImageUrl, profileName, preheader }) {
+    const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
     const actionUrl = ctaUrl || frontendUrl;
     const rawCompanyName = String(companyName || "Clocked").trim() || "Clocked";
     const displayCompanyName = escapeHtml(rawCompanyName);
-    const brandInitials = escapeHtml(rawCompanyName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "C");
-    // Use a verified HTTPS image URL. Data-URI images are blocked by many
-    // inboxes, including transactional email clients, so they do not render
-    // reliably in OTP, offer, welcome, or billing messages.
-    // Use the current Clocked lockup whenever a workspace has not uploaded its
-    // own logo. The URL must be public HTTPS so email clients can load it.
-    const defaultClockedLogoUrl = `${frontendUrl.replace(/\/+$/, "")}/clocked-peoplemanagement-logo.png`;
-    const safeLogoUrl = getEmailLogo(companyLogoUrl) || getEmailLogo(defaultClockedLogoUrl);
-    const escapedLogoUrl = safeLogoUrl ? escapeHtml(safeLogoUrl) : null;
-    const brandMark = safeLogoUrl
-      ? `<img src="${escapedLogoUrl}" alt="${displayCompanyName} logo" width="240" height="90" style="width: 100%; max-width: 240px; height: auto; max-height: 90px; object-fit: contain; margin: 0 auto 10px; display: block; background: #ffffff; border-radius: 10px; padding: 8px; border: 0;">`
-      : `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto 10px;"><tr><td style="width: 38px; height: 38px; border-radius: 12px; background: #ffffff; color: #1e3a8a; font-size: 16px; font-weight: 800; text-align: center; vertical-align: middle;">${brandInitials}</td><td style="padding-left: 10px; color: #ffffff; font-size: 24px; font-weight: 800; letter-spacing: -0.5px; text-align: left;">${displayCompanyName}</td></tr></table>`;
+    const initials = escapeHtml(rawCompanyName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "C");
+    const accent = /^#[0-9a-f]{6}$/i.test(badgeColor) ? badgeColor : "#2563eb";
+    const year = new Date().getFullYear();
+    const supportEmail = escapeHtml(SUPPORT_EMAIL());
 
-    return `
-<!DOCTYPE html>
-<html>
+    // The workspace logo when it has a public link; otherwise the company's initials
+    // (never a link that mail apps cannot open, such as localhost).
+    const logoUrl = getEmailLogo(companyLogoUrl);
+    const brandMark = logoUrl
+      ? `<img src="${escapeHtml(logoUrl)}" alt="${displayCompanyName}" width="180" style="display:block;margin:0 auto;width:180px;max-width:180px;height:auto;max-height:64px;border:0;outline:none;text-decoration:none;">`
+      : `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto;"><tr><td width="44" height="44" align="center" valign="middle" style="width:44px;height:44px;border-radius:12px;background:#1e3a8a;color:#ffffff;font-size:17px;font-weight:700;font-family:Arial,Helvetica,sans-serif;">${initials}</td><td style="padding-left:12px;font-size:20px;font-weight:700;color:#0f172a;font-family:Arial,Helvetica,sans-serif;">${displayCompanyName}</td></tr></table>`;
+
+    const profileUrl = getEmailLogo(profileImageUrl);
+    const profileBlock = profileUrl
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto 18px;"><tr><td align="center"><img src="${escapeHtml(profileUrl)}" alt="${escapeHtml(profileName || "Profile photo")}" width="72" height="72" style="display:block;width:72px;height:72px;border-radius:36px;object-fit:cover;border:3px solid #e2e8f0;"></td></tr>${profileName ? `<tr><td align="center" style="padding-top:8px;font-size:13px;font-weight:600;color:#334155;font-family:Arial,Helvetica,sans-serif;">${escapeHtml(profileName)}</td></tr>` : ""}</table>`
+      : "";
+
+    const hidden = escapeHtml(preheader || String(title || "").replace(/<[^>]+>/g, ""));
+    const body = inlineClassStyles(contentHtml);
+    const button = ctaText
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:30px auto 4px;"><tr><td align="center" bgcolor="#2563eb" style="border-radius:10px;"><a href="${escapeHtml(actionUrl)}" target="_blank" style="display:inline-block;padding:14px 30px;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;font-family:Arial,Helvetica,sans-serif;">${ctaText} &rarr;</a></td></tr></table>
+         <p style="margin:14px 0 0;font-size:12px;line-height:1.5;color:#94a3b8;text-align:center;">Button not working? Copy this link into your browser:<br><a href="${escapeHtml(actionUrl)}" style="color:#64748b;word-break:break-all;">${escapeHtml(actionUrl)}</a></p>`
+      : "";
+
+    return `<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="x-apple-disable-message-reformatting">
+  <meta name="color-scheme" content="light only">
   <title>${title}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; margin: 0; padding: 24px; color: #1e293b; }
-    .container { width: 100%; max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.06); border: 1px solid #e2e8f0; }
-    .header { background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%); padding: 32px 28px; text-align: center; color: #ffffff; }
-    .logo { font-size: 24px; font-weight: 800; letter-spacing: -0.5px; margin: 0 0 8px 0; }
-    .logo span { color: #60a5fa; }
-    .header-sub { font-size: 13px; color: #bfdbfe; margin: 0; font-weight: 500; }
-    .body { padding: 32px 28px; }
-    .badge { display: inline-block; padding: 6px 14px; border-radius: 9999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 20px; background-color: ${badgeColor}15; color: ${badgeColor}; border: 1px solid ${badgeColor}30; }
-    .heading { font-size: 20px; font-weight: 700; color: #0f172a; margin: 0 0 16px 0; }
-    .text { font-size: 15px; line-height: 1.6; color: #475569; margin: 0 0 20px 0; }
-    .info-card { background-color: #f8fafc; border-radius: 12px; border: 1px solid #e2e8f0; padding: 18px 20px; margin: 20px 0; }
-    .info-row { display: table; width: 100%; table-layout: fixed; padding: 6px 0; border-bottom: 1px dashed #e2e8f0; font-size: 14px; }
-    .info-row:last-child { border-bottom: none; }
-    .info-label { display: table-cell; color: #64748b; font-weight: 500; width: 42%; vertical-align: top; padding-right: 10px; }
-    .info-value { display: table-cell; color: #0f172a; font-weight: 600; text-align: right; width: 58%; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
-    .btn { display: inline-block; background: #2563eb; color: #ffffff !important; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600; font-size: 15px; margin-top: 10px; box-shadow: 0 4px 12px rgba(37,99,235,0.25); text-align: center; }
-    .footer { padding: 24px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.5; }
-    .footer a { color: #64748b; text-decoration: underline; }
-    @media only screen and (max-width: 600px) {
-      body { padding: 8px !important; }
-      .container { border-radius: 12px !important; }
-      .header, .body { padding: 24px 18px !important; }
-      .heading { font-size: 19px !important; }
-      .text { font-size: 14px !important; }
-      .info-card { padding: 12px 14px !important; margin: 16px 0 !important; }
-      .info-row td { padding: 7px 0 !important; }
-      .btn { display: block !important; width: auto !important; }
+    @media only screen and (max-width: 620px) {
+      .wp-outer { padding: 10px !important; }
+      .wp-pad { padding: 24px 18px !important; }
     }
   </style>
 </head>
-<body style="font-family: Arial, Helvetica, sans-serif; background-color: #f1f5f9; margin: 0; padding: 24px; color: #1e293b;">
-  <div class="container" style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e2e8f0;">
-    <div class="header" style="background: #1e3a8a; padding: 32px 28px; text-align: center; color: #ffffff;">
-      ${brandMark}
-      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto 14px;"><tr><td style="padding: 5px 9px; border: 1px solid #93c5fd; border-radius: 999px; color: #dbeafe; font-size: 11px; white-space: nowrap;">&#128100; Secure account</td><td style="width: 6px;"></td><td style="padding: 5px 9px; border: 1px solid #93c5fd; border-radius: 999px; color: #dbeafe; font-size: 11px; white-space: nowrap;">&#9632; Clocked platform</td></tr></table>
-      <p class="header-sub" style="font-size: 13px; color: #bfdbfe; margin: 0; font-weight: 500;">${displayCompanyName} · Powered by Clocked</p>
-    </div>
-    <div class="body" style="padding: 32px 28px;">
-      ${badge ? `<div class="badge" style="display: inline-block; padding: 6px 14px; border-radius: 9999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 20px; background-color: ${badgeColor}15; color: ${badgeColor}; border: 1px solid ${badgeColor}30;">${badge}</div>` : ""}
-      <h1 class="heading" style="font-size: 20px; font-weight: 700; color: #0f172a; margin: 0 0 16px 0;">${title}</h1>
-      ${contentHtml}
-      ${ctaText ? `<div style="text-align: center; margin-top: 28px;"><a href="${actionUrl}" class="btn">${ctaText} &rarr;</a></div>` : ""}
-    </div>
-    <div class="footer" style="padding: 24px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.5;">
-      This is an automated notification from Clocked Workforce Systems.<br>
-      Need help? <a href="mailto:vasanth@kerplunkmedia.com" style="color: #2563eb; text-decoration: underline;">vasanth@kerplunkmedia.com</a><br>
-      © ${new Date().getFullYear()} Clocked Inc. All rights reserved.
-    </div>
-  </div>
+<body style="margin:0;padding:0;background-color:#eef2f7;font-family:Arial,Helvetica,sans-serif;color:#1e293b;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:#eef2f7;">${hidden}&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#eef2f7;">
+    <tr><td align="center" class="wp-outer" style="padding:28px 16px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+        <tr><td height="5" style="height:5px;line-height:5px;font-size:0;background-color:${accent};">&nbsp;</td></tr>
+        <tr><td align="center" class="wp-pad" style="padding:30px 28px 22px;background:#ffffff;border-bottom:1px solid #eef2f7;">
+          ${brandMark}
+        </td></tr>
+        <tr><td class="wp-pad" style="padding:32px 36px 30px;font-family:Arial,Helvetica,sans-serif;">
+          ${profileBlock}
+          ${badge ? `<div style="display:inline-block;padding:5px 12px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:18px;background-color:${accent}1a;color:${accent};border:1px solid ${accent}40;">${badge}</div>` : ""}
+          <h1 style="font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;margin:0 0 16px 0;">${title}</h1>
+          ${body}
+          ${button}
+        </td></tr>
+        <tr><td class="wp-pad" align="center" style="padding:22px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;line-height:1.6;color:#94a3b8;font-family:Arial,Helvetica,sans-serif;">
+          Sent by <strong style="color:#64748b;">${displayCompanyName}</strong> through Clocked.<br>
+          Questions? Write to <a href="mailto:${supportEmail}" style="color:#2563eb;text-decoration:underline;">${supportEmail}</a><br>
+          &copy; ${year} Clocked. This is an automated message, please do not reply to it.
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
 </body>
-</html>
-    `.trim();
+</html>`;
   }
 
   /**
@@ -119,6 +146,8 @@ class EmailService {
       console.warn("[EmailService] No recipient address provided. Skipping.");
       return { success: false, message: "Recipient required" };
     }
+
+    if (!text && html) text = htmlToText(html);
 
     // 1. Resend is the preferred transactional provider.
     if (this.resendService && this.resendService.isReady()) {
@@ -232,7 +261,8 @@ class EmailService {
   /**
    * 1. Leave Request Status Email (Approved or Rejected)
    */
-  async sendLeaveStatusEmail(to, employeeName, { status, leaveType, startDate, endDate, totalDays, reviewNote, reviewerName, companyName, companyLogoUrl }) {
+  async sendLeaveStatusEmail(to, employeeName, { status, leaveType, startDate, endDate, totalDays, reviewNote, reviewerName, companyName, companyLogoUrl, profileImageUrl }) {
+    const rawEmployeeName = employeeName;
     employeeName = escapeHtml(employeeName);
     leaveType = escapeHtml(leaveType);
     reviewNote = reviewNote ? escapeHtml(reviewNote) : reviewNote;
@@ -270,6 +300,8 @@ class EmailService {
       ctaUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/leaves`,
       companyName,
       companyLogoUrl,
+      profileImageUrl,
+      profileName: rawEmployeeName,
     });
 
     return await this.sendEmail({
@@ -282,7 +314,8 @@ class EmailService {
   /**
    * 2. Monthly Payslip Disbursed Notification Email
    */
-  async sendPayslipDisbursedEmail(to, employeeName, { month, year, netSalary, grossSalary, deductionsTotal, workingDays, presentDays, companyName, companyLogoUrl }) {
+  async sendPayslipDisbursedEmail(to, employeeName, { month, year, netSalary, grossSalary, deductionsTotal, workingDays, presentDays, companyName, companyLogoUrl, profileImageUrl }) {
+    const rawEmployeeName = employeeName;
     employeeName = escapeHtml(employeeName);
     const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     const monthName = monthNames[(parseInt(month) || 1) - 1];
@@ -316,6 +349,8 @@ class EmailService {
       ctaUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/payroll`,
       companyName,
       companyLogoUrl,
+      profileImageUrl,
+      profileName: rawEmployeeName,
     });
 
     return await this.sendEmail({

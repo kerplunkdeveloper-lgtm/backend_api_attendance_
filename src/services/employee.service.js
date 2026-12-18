@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const emailDeliveryError = require("../utils/emailDeliveryError");
 const {
   validateIdentityFields,
@@ -339,7 +340,7 @@ const createEmployee = async (organizationId, data, actorRole = "COMPANY_ADMIN",
     profile.firstName,
     {
       organizationName: org?.name || "Clocked",
-      companyLogoUrl: org?.logoUrl,
+      companyLogoUrl: emailLogoUrl(org),
       tempPassword,
       loginUrl,
       role: userRole,
@@ -1101,7 +1102,7 @@ const inviteEmployee = async (organizationId, invitedByUserId, data, actorRole =
       profile.firstName,
       {
         organizationName: org.name,
-        companyLogoUrl: org.logoUrl,
+        companyLogoUrl: emailLogoUrl(org),
         tempPassword,
         loginUrl,
         role: userRole,
@@ -1135,7 +1136,7 @@ const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId,
   await assertRolesAccess(organizationId, actorRole);
   const employee = await prisma.employee.findFirst({
     where: { id: employeeId, organizationId, deletedAt: null },
-    include: { user: true, organization: { select: { name: true, logoUrl: true } } },
+    include: { user: true, organization: { select: { name: true, logoUrl: true, logoStorageKey: true } } },
   });
   if (!employee?.user) throw Object.assign(new Error("Employee account not found in this organization."), { statusCode: 404 });
   if (!employee.user.isActive || employee.status === "TERMINATED") throw Object.assign(new Error("Credentials cannot be resent for an inactive employee."), { statusCode: 400 });
@@ -1152,7 +1153,7 @@ const resendEmployeeInvite = async (organizationId, invitedByUserId, employeeId,
       employee.firstName,
       {
         organizationName: employee.organization.name,
-        companyLogoUrl: employee.organization.logoUrl,
+        companyLogoUrl: emailLogoUrl(employee.organization),
         tempPassword,
         loginUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
         role: employee.user.role,
@@ -1297,7 +1298,7 @@ const bulkImportEmployees = async (organizationId, employeesList, actorRole = "C
   }
 
   const [org, branches, departments, shifts] = await Promise.all([
-    prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true, logoUrl: true } }),
+    prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true, logoUrl: true, logoStorageKey: true } }),
     prisma.branch.findMany({ where: { organizationId }, select: { id: true, name: true } }),
     prisma.department.findMany({ where: { organizationId }, select: { id: true, name: true } }),
     prisma.shift.findMany({ where: { organizationId }, select: { id: true, name: true } }),
@@ -1576,7 +1577,7 @@ const bulkImportEmployees = async (organizationId, employeesList, actorRole = "C
       try {
         await emailService.sendEmployeeWelcomeEmail(r.email, r.firstName, {
           organizationName: org?.name || "Clocked",
-          companyLogoUrl: org?.logoUrl,
+          companyLogoUrl: emailLogoUrl(org),
           tempPassword: r.tempPassword,
           loginUrl,
           role: r.userRole,

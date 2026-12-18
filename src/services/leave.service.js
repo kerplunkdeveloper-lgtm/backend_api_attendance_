@@ -1,4 +1,5 @@
 const { assertCanReviewLeave, visibleToLeaveReviewer } = require("../utils/approvalChain");
+const { emailLogoUrl, emailAvatarUrl } = require("../utils/emailAssets");
 const { companyLeaveDateKeys } = require("./leave-calendar.service");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const prisma = require("../config/database");
@@ -1337,7 +1338,9 @@ class LeaveService {
               firstName: true,
               lastName: true,
               employeeCode: true,
-              organization: { select: { name: true, logoUrl: true } },
+              avatarUrl: true,
+              avatarStorageKey: true,
+              organization: { select: { name: true, logoUrl: true, logoStorageKey: true } },
             },
           },
         },
@@ -1379,7 +1382,8 @@ class LeaveService {
           totalDays: Number(request.totalDays),
           reviewNote: normalizedReviewNote || null,
           companyName: request.employee?.organization?.name,
-          companyLogoUrl: request.employee?.organization?.logoUrl,
+          companyLogoUrl: emailLogoUrl(request.employee?.organization),
+          profileImageUrl: emailAvatarUrl(request.employee),
         })
         .catch((err) => console.warn("[LeaveNotification:Email] Error:", err.message));
     }

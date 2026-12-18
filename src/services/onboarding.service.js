@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const bcrypt = require("bcryptjs");
 const prisma = require("../config/database");
 const { resolveOfferTemplate } = require("../utils/offerLetterTemplate");
@@ -121,7 +122,7 @@ class OnboardingService {
     const pdf = await generateOfferLetterPdf({
       offer: offerLetterData,
       companyName: organization?.name,
-      companyLogoUrl: organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(organization),
     });
     return employeeDocumentService.uploadEmployeeDocument(
       organizationId,
@@ -328,7 +329,7 @@ class OnboardingService {
         expiresAt: new Date(Date.now() + PORTAL_TTL_MS),
       },
       include: {
-        organization: { select: { id: true, name: true, logoUrl: true } },
+        organization: { select: { id: true, name: true, logoUrl: true, logoStorageKey: true } },
         branch: { select: { id: true, name: true } },
         department: { select: { id: true, name: true } },
       },
@@ -338,7 +339,7 @@ class OnboardingService {
     const inviteDelivery = await emailService.sendOnboardingInviteEmail(
       candidate.email,
       `${candidate.firstName} ${candidate.lastName || ""}`.trim(),
-      { designation: candidate.designation, expectedJoinDate: candidate.expectedJoinDate, onboardingUrl, companyName: candidate.organization?.name, companyLogoUrl: candidate.organization?.logoUrl },
+      { designation: candidate.designation, expectedJoinDate: candidate.expectedJoinDate, onboardingUrl, companyName: candidate.organization?.name, companyLogoUrl: emailLogoUrl(candidate.organization) },
     ).catch((error) => ({ success: false, error: error.message }));
 
     return {
@@ -351,7 +352,7 @@ class OnboardingService {
   async resendJoinerInvite(organizationId, candidateId) {
     let candidate = await prisma.onboardingCandidate.findFirst({
       where: { id: candidateId, organizationId },
-      include: { organization: { select: { name: true, logoUrl: true } } },
+      include: { organization: { select: { name: true, logoUrl: true, logoStorageKey: true } } },
     });
     if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
     if (candidate.revokedAt) throw Object.assign(new Error("This onboarding invitation has been revoked"), { statusCode: 403 });
@@ -369,7 +370,7 @@ class OnboardingService {
           token: crypto.randomUUID(),
           expiresAt: new Date(Date.now() + PORTAL_TTL_MS),
         },
-        include: { organization: { select: { name: true, logoUrl: true } } },
+        include: { organization: { select: { name: true, logoUrl: true, logoStorageKey: true } } },
       });
     }
 
@@ -382,7 +383,7 @@ class OnboardingService {
         expectedJoinDate: candidate.expectedJoinDate,
         onboardingUrl,
         companyName: candidate.organization?.name,
-        companyLogoUrl: candidate.organization?.logoUrl,
+        companyLogoUrl: emailLogoUrl(candidate.organization),
       },
     ).catch((error) => ({ success: false, error: error.message }));
 
@@ -935,7 +936,7 @@ class OnboardingService {
       expectedJoinDate: candidate.expectedJoinDate.toISOString().split("T")[0],
       organizationName: candidate.organization.name,
       companyAddress: candidate.organization.address || "Company address not configured",
-      companyLogoUrl: candidate.organization.logoUrl || null,
+      companyLogoUrl: emailLogoUrl(candidate.organization),
       compensation: {
         ctcAnnual: salaryVal * 12,
         grossMonthly: salaryVal,
@@ -1106,7 +1107,7 @@ class OnboardingService {
       emailService
         .sendEmployeeWelcomeEmail(candEmail, candName, {
           organizationName: candidate.organization?.name || "Clocked",
-          companyLogoUrl: candidate.organization?.logoUrl,
+          companyLogoUrl: emailLogoUrl(candidate.organization),
           tempPassword: result.temporaryPassword,
           loginUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
           role: "EMPLOYEE",
@@ -1134,7 +1135,7 @@ class OnboardingService {
   async rescheduleJoining(organizationId, candidateId, actorId, joiningData = {}) {
     const candidate = await prisma.onboardingCandidate.findFirst({
       where: { id: candidateId, organizationId },
-      include: { organization: { select: { name: true, logoUrl: true } } },
+      include: { organization: { select: { name: true, logoUrl: true, logoStorageKey: true } } },
     });
     if (!candidate) throw Object.assign(new Error("Candidate record not found"), { statusCode: 404 });
     if (!["OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED"].includes(candidate.status)) {
@@ -1179,7 +1180,7 @@ class OnboardingService {
           previousDate: candidate.expectedJoinDate,
           onboardingUrl: candidate.token ? `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}` : undefined,
           companyName: candidate.organization?.name,
-          companyLogoUrl: candidate.organization?.logoUrl,
+          companyLogoUrl: emailLogoUrl(candidate.organization),
         },
       )).catch((error) => console.warn("[OnboardingReschedule] Email failed:", error?.message));
     }
@@ -1258,7 +1259,7 @@ class OnboardingService {
       expectedJoinDate: candidate.expectedJoinDate.toISOString().split("T")[0],
       organizationName: candidate.organization.name,
       companyAddress: candidate.organization.address || "Company address not configured",
-      companyLogoUrl: candidate.organization.logoUrl || null,
+      companyLogoUrl: emailLogoUrl(candidate.organization),
       compensation: {
         ctcAnnual: salaryVal * 12,
         grossMonthly: salaryVal,
@@ -1351,7 +1352,7 @@ class OnboardingService {
       expectedJoinDate: approvedJoiningDate.toISOString().split("T")[0],
       organizationName: candidate.organization.name,
       companyAddress: candidate.organization.address || "Company address not configured",
-      companyLogoUrl: candidate.organization.logoUrl || null,
+      companyLogoUrl: emailLogoUrl(candidate.organization),
       compensation: {
         ctcAnnual: salaryVal * 12,
         grossMonthly: salaryVal,
@@ -1441,7 +1442,7 @@ class OnboardingService {
         expectedJoinDate: candidate.expectedJoinDate?.toISOString().split("T")[0] || candidate.offerLetterData?.expectedJoinDate,
         organizationName: candidate.organization?.name,
         companyAddress: candidate.organization?.address || "Company address not configured",
-        companyLogoUrl: candidate.organization?.logoUrl || null,
+        companyLogoUrl: emailLogoUrl(candidate.organization),
         salary: salaryMonthly,
         compensation: {
           ctcAnnual: salaryMonthly * 12,
@@ -1475,7 +1476,7 @@ class OnboardingService {
       offerUrl,
       offerLetterData,
       companyName: candidate.organization?.name,
-      companyLogoUrl: candidate.organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(candidate.organization),
       // Keep retries for the same offer version from dispatching duplicate mail
       // when the provider accepted it but the API response was lost upstream.
       idempotencyKey: isResend

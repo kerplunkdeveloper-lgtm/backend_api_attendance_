@@ -1,4 +1,5 @@
 const prisma = require("../config/database");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const notificationDelivery = require("./notification-delivery.service");
 const emailService = require("./email.service");
 const { reminderFor, DAY_MS } = require("../utils/subscriptionReminders");
@@ -22,6 +23,7 @@ async function sendSubscriptionReminders(now = new Date()) {
       id: true,
       name: true,
       logoUrl: true,
+      logoStorageKey: true,
       subscriptionPlan: true,
       subscriptionStatus: true,
       subscriptionExpiresAt: true,
@@ -76,7 +78,7 @@ async function sendSubscriptionReminders(now = new Date()) {
       try {
         await emailService.sendSubscriptionReminderEmail(admin.email, {
           companyName: org.name,
-          companyLogoUrl: org.logoUrl,
+          companyLogoUrl: emailLogoUrl(org),
           title: reminder.title,
           message: reminder.message,
           urgent: reminder.urgent,

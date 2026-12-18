@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const prisma = require("../config/database");
 const { PLAN_INR, BILLING_OFFERS, SUBSCRIPTION_PLANS, getPlan, addBillingPeriod, isPaidPlan } = require("../config/plans");
 const emailService = require("./email.service");
@@ -688,14 +689,14 @@ async function handleWebhook(rawBody, signature) {
         data: { subscriptionStatus: "PAST_DUE" },
       });
       const organization = tx.organization.findUnique
-        ? await tx.organization.findUnique({ where: { id: order.organizationId }, select: { name: true, email: true, logoUrl: true } })
+        ? await tx.organization.findUnique({ where: { id: order.organizationId }, select: { name: true, email: true, logoUrl: true, logoStorageKey: true } })
         : null;
       return {
         received: true,
         paymentFailed: true,
         webhookPayload: { organizationId: order.organizationId, orderId: order.id, plan: order.plan, billingCycle: order.billingCycle, amountInr: Number(order.amountInr) },
         notification: organization?.email
-          ? { to: organization.email, companyName: organization.name, companyLogoUrl: organization.logoUrl, plan: order.plan, billingCycle: order.billingCycle, amountInr: Number(order.amountInr) }
+          ? { to: organization.email, companyName: organization.name, companyLogoUrl: emailLogoUrl(organization), plan: order.plan, billingCycle: order.billingCycle, amountInr: Number(order.amountInr) }
           : null,
       };
     }

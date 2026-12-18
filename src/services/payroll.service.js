@@ -1,4 +1,5 @@
 const prisma = require("../config/database");
+const { emailLogoUrl, emailAvatarUrl } = require("../utils/emailAssets");
 const notificationDelivery = require("./notification-delivery.service");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const { getOrgDateOnly } = require("./attendance.service");
@@ -1871,7 +1872,7 @@ class PayrollService {
             employee: {
               include: {
                 user: { select: { email: true } },
-                organization: { select: { name: true, logoUrl: true } },
+                organization: { select: { name: true, logoUrl: true, logoStorageKey: true } },
               },
             },
           },
@@ -1893,7 +1894,8 @@ class PayrollService {
                   workingDays: slip.workingDays,
                   presentDays: slip.presentDays,
                   companyName: slip.employee.organization?.name,
-                  companyLogoUrl: slip.employee.organization?.logoUrl,
+                  companyLogoUrl: emailLogoUrl(slip.employee.organization),
+                  profileImageUrl: emailAvatarUrl(slip.employee),
                 })
                 .catch((e) => console.warn(`[PayrollNotification:Email] Error for ${email}:`, e.message));
             }
@@ -1928,7 +1930,7 @@ class PayrollService {
         employee: {
           include: {
             user: { select: { email: true } },
-            organization: { select: { name: true, logoUrl: true } },
+            organization: { select: { name: true, logoUrl: true, logoStorageKey: true } },
           },
         },
       },
@@ -1968,7 +1970,8 @@ class PayrollService {
         workingDays: existing.workingDays,
         presentDays: existing.presentDays,
         companyName: existing.employee.organization?.name,
-        companyLogoUrl: existing.employee.organization?.logoUrl,
+        companyLogoUrl: emailLogoUrl(existing.employee.organization),
+        profileImageUrl: emailAvatarUrl(existing.employee),
       }).catch((error) => console.warn(`[PayrollNotification:Email] Error for ${email}:`, error.message));
     }
     if (phone) {

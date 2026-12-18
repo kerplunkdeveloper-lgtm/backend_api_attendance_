@@ -1,4 +1,5 @@
 const prisma = require("../config/database");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const { withRedisLock } = require("../config/redis");
 const { runIfLeader } = require("../utils/jobLease");
@@ -343,7 +344,7 @@ class NotificationService {
         branchId: true,
         user: { select: { email: true } },
         shift: { select: { name: true, startTime: true, workingDays: true, flexiblePunching: true } },
-        organization: { select: { timezone: true, name: true, logoUrl: true } },
+        organization: { select: { timezone: true, name: true, logoUrl: true, logoStorageKey: true } },
       },
     });
 
@@ -455,7 +456,7 @@ class NotificationService {
             shiftName,
             shiftTime,
             companyName: emp.organization?.name,
-            companyLogoUrl: emp.organization?.logoUrl,
+            companyLogoUrl: emailLogoUrl(emp.organization),
           })
           .catch((e) => console.warn(`[MorningReminder:Email] ${e.message}`));
       }
@@ -499,7 +500,7 @@ class NotificationService {
         organizationId: true,
         user: { select: { email: true } },
         shift: { select: { name: true, endTime: true, workingDays: true, flexiblePunching: true } },
-        organization: { select: { timezone: true, name: true, logoUrl: true } },
+        organization: { select: { timezone: true, name: true, logoUrl: true, logoStorageKey: true } },
       },
     });
 
@@ -594,7 +595,7 @@ class NotificationService {
             shiftName,
             shiftEndTime,
             companyName: emp.organization?.name,
-            companyLogoUrl: emp.organization?.logoUrl,
+            companyLogoUrl: emailLogoUrl(emp.organization),
           })
           .catch((e) => console.warn(`[EveningReminder:Email] ${e.message}`));
       }
@@ -933,7 +934,7 @@ class NotificationService {
   }
 
   async sendJoiningDateReminders(now = new Date()) {
-    const organizations = await prisma.organization.findMany({ select: { id: true, name: true, logoUrl: true, timezone: true } });
+    const organizations = await prisma.organization.findMany({ select: { id: true, name: true, logoUrl: true, logoStorageKey: true, timezone: true } });
     let sentCount = 0;
     for (const org of organizations) {
       const timeZone = zoneOf({ organization: org });
@@ -954,7 +955,7 @@ class NotificationService {
           daysUntilJoining,
           onboardingUrl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/onboarding/portal/${candidate.token}`,
           companyName: org.name,
-          companyLogoUrl: org.logoUrl,
+          companyLogoUrl: emailLogoUrl(org),
         }).catch((error) => ({ success: false, error: error.message }));
         if (delivery?.success !== false) {
           await prisma.onboardingCandidate.update({ where: { id: candidate.id }, data: { [reminderField]: new Date() } });
