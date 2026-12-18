@@ -81,6 +81,13 @@ router.post(
   offboardingController.disburseSettlementAndTerminate,
 );
 
+// Rehire a relieved employee: starts a prefilled onboarding invitation.
+router.post(
+  "/:id/rehire",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  offboardingController.rehire,
+);
+
 // 10. Printable Documents Data (F&F Statement, Relieving, Experience, Clearance)
 router.get(
   "/:id/documents/:docType",

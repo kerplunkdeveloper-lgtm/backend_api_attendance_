@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const prisma = require("../config/database");
-const { normalizeOfferLetterTemplate } = require("../utils/offerLetterTemplate");
+const { resolveOfferTemplate } = require("../utils/offerLetterTemplate");
 const { validateIdentityFields, parsePastDate } = require("../utils/employeeValidation");
 const { uploadImage, uploadBuffer, signedDeliveryUrl, isSensitiveDocumentType } = require("../config/cloudinary");
 const { uploadBuffer: uploadS3Buffer, getDownloadUrl, deleteObject: deleteS3Object } = require("../config/s3");
@@ -23,6 +23,12 @@ const withoutCandidateAvatarKey = (candidate) => {
   if (!candidate) return candidate;
   const safeCandidate = { ...candidate };
   delete safeCandidate.avatarStorageKey;
+  // The offer snapshot keeps the template with its private storage paths (letterhead images, PDFs).
+  // Candidates and the HR screens never need it, so it is not sent in API responses.
+  if (safeCandidate.offerLetterData && typeof safeCandidate.offerLetterData === "object") {
+    const { template, ...offer } = safeCandidate.offerLetterData;
+    safeCandidate.offerLetterData = offer;
+  }
   return safeCandidate;
 };
 
@@ -911,7 +917,8 @@ class OnboardingService {
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
-    const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
+    const chosenOfferTemplate = resolveOfferTemplate(candidate.organization, approvalData.templateId);
+    const offerTemplate = chosenOfferTemplate.template;
 
     const offerLetterData = {
       organizationId,
@@ -942,6 +949,8 @@ class OnboardingService {
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
       template: offerTemplate,
+      templateId: chosenOfferTemplate.id,
+      templateName: chosenOfferTemplate.name,
       templateVersion: offerTemplate.version,
     };
 
@@ -1231,7 +1240,8 @@ class OnboardingService {
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
-    const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
+    const chosenOfferTemplate = resolveOfferTemplate(candidate.organization);
+    const offerTemplate = chosenOfferTemplate.template;
 
     const offerLetterData = {
       organizationId,
@@ -1262,6 +1272,8 @@ class OnboardingService {
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
       template: offerTemplate,
+      templateId: chosenOfferTemplate.id,
+      templateName: chosenOfferTemplate.name,
       templateVersion: offerTemplate.version,
     };
 
@@ -1321,7 +1333,8 @@ class OnboardingService {
     const basic = Math.round(salaryVal * 0.5);
     const hra = Math.round(salaryVal * 0.3);
     const specialAllowance = Math.round(salaryVal * 0.2);
-    const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
+    const chosenOfferTemplate = resolveOfferTemplate(candidate.organization, approvalData.templateId);
+    const offerTemplate = chosenOfferTemplate.template;
 
     const offerLetterData = {
       organizationId,
@@ -1352,6 +1365,8 @@ class OnboardingService {
         workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
       },
       template: offerTemplate,
+      templateId: chosenOfferTemplate.id,
+      templateName: chosenOfferTemplate.name,
       templateVersion: offerTemplate.version,
     };
 
@@ -1408,7 +1423,8 @@ class OnboardingService {
     let offerLetterData = candidate.offerLetterData;
     if (!isResend) {
       const salaryMonthly = requireCandidateGrossMonthly(candidate);
-      const offerTemplate = normalizeOfferLetterTemplate(candidate.organization?.hrAccess?.OFFER_LETTER_TEMPLATE);
+      const chosenOfferTemplate = resolveOfferTemplate(candidate.organization, sendData.templateId, candidate.offerLetterData?.templateId);
+      const offerTemplate = chosenOfferTemplate.template;
       offerLetterData = {
         ...(candidate.offerLetterData || {}),
         organizationId,
@@ -1436,6 +1452,8 @@ class OnboardingService {
         },
         terms: candidate.offerLetterData?.terms || { probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
         template: offerTemplate,
+        templateId: chosenOfferTemplate.id,
+        templateName: chosenOfferTemplate.name,
         templateVersion: offerTemplate.version,
       };
     }

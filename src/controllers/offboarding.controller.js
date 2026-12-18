@@ -220,6 +220,22 @@ class OffboardingController {
   }
 
   /**
+   * POST /api/offboarding/:id/rehire
+   */
+  async rehire(req, res, next) {
+    try {
+      const data = await offboardingService.rehireFromExit(req.user.organizationId, req.params.id, req.body, req.user);
+      return res.status(201).json({
+        success: true,
+        message: data.inviteDelivery?.success ? "Rehire invitation sent." : "Rehire started, but the invitation email was not sent.",
+        data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * POST /api/offboarding/:id/interview
    */
   async saveExitInterview(req, res, next) {
@@ -319,6 +335,7 @@ controller.getNoticeSummary = controller.getNoticeSummary.bind(controller);
 controller.updateClearanceItem =
   controller.updateClearanceItem.bind(controller);
 controller.saveExitInterview = controller.saveExitInterview.bind(controller);
+controller.rehire = controller.rehire.bind(controller);
 controller.calculateFinalSettlement =
   controller.calculateFinalSettlement.bind(controller);
 controller.disburseSettlementAndTerminate =

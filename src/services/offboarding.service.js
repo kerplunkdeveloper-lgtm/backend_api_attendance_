@@ -1213,6 +1213,62 @@ class OffboardingService {
   }
 
   /**
+   * Rehire a former employee. Starts a normal onboarding invitation prefilled from the
+   * old employee, so the person joins again with a new joining date, salary and employee
+   * code. The old employee record, exit case and interview stay untouched as history.
+   */
+  async rehireFromExit(organizationId, exitId, payload = {}, actor = {}) {
+    const exit = await prisma.employeeExit.findFirst({
+      where: { id: exitId, organizationId },
+      include: { employee: { include: { user: { select: { id: true, email: true } }, salaryStructure: true } } },
+    });
+    if (!exit) throw Object.assign(new Error("Exit record not found"), { statusCode: 404 });
+    if (!["SETTLED", "TERMINATED"].includes(exit.status)) {
+      throw Object.assign(new Error("Only employees who have been relieved can be rehired. Complete the settlement first."), { statusCode: 409 });
+    }
+    const employee = exit.employee;
+    const oldUser = employee.user;
+    const email = String(payload.email || (oldUser?.email && !oldUser.email.endsWith("@deleted.workpulse.local") ? oldUser.email : "") || employee.workEmail || "").trim().toLowerCase();
+    if (!email) throw Object.assign(new Error("Enter the email address the employee will use to sign in."), { statusCode: 400 });
+
+    const alreadyRejoined = await prisma.onboardingCandidate.findFirst({
+      where: { organizationId, hrNotes: { contains: `[rehire:${exitId}]` }, status: { notIn: ["REJECTED", "OFFER_REJECTED", "NO_SHOW"] } },
+      select: { id: true },
+    });
+    if (alreadyRejoined) throw Object.assign(new Error("A rehire invitation for this exit is already in the onboarding pipeline."), { statusCode: 409 });
+
+    // The former login still holds the email. It is already deactivated, so it is moved aside
+    // (kept for audit) and the person gets a new account when they join. Restored on failure.
+    const tombstone = oldUser && oldUser.email.toLowerCase() === email ? `rehired+${oldUser.id}@deleted.workpulse.local` : null;
+    if (tombstone) await prisma.user.update({ where: { id: oldUser.id }, data: { email: tombstone, isActive: false } });
+
+    let result;
+    try {
+      result = await require("./onboarding.service").createJoiner(organizationId, actor.id, {
+        firstName: employee.firstName,
+        lastName: employee.lastName,
+        phone: payload.phone || employee.phone,
+        email,
+        designation: payload.designation || employee.designation || "Employee",
+        departmentId: payload.departmentId || employee.departmentId,
+        branchId: payload.branchId || employee.branchId,
+        shiftId: payload.shiftId || employee.shiftId,
+        expectedJoinDate: payload.expectedJoinDate,
+        proposedGrossMonthly: payload.proposedGrossMonthly,
+      });
+    } catch (error) {
+      if (tombstone) await prisma.user.update({ where: { id: oldUser.id }, data: { email: oldUser.email } }).catch(() => {});
+      throw error;
+    }
+
+    await prisma.onboardingCandidate.update({
+      where: { id: result.candidate.id },
+      data: { hrNotes: `Rehire of ${employee.employeeCode} (left ${new Date(exit.approvedLastWorkingDate || exit.preferredLastWorkingDate || exit.updatedAt).toISOString().slice(0, 10)}). [rehire:${exitId}]` },
+    });
+    return result;
+  }
+
+  /**
    * 9. Generate Exit Documentation Data (Full & Final, Relieving Letter, Experience Letter, Clearance Certificate)
    */
   async getExitDocumentData(organizationId, exitId, docType) {
@@ -1270,6 +1326,25 @@ class OffboardingService {
     const formatDateStr = (d) =>
       new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
 
+    // Length of service in whole years and months, for the {{tenure}} placeholder.
+    const start = new Date(joiningDate);
+    const end = new Date(exitDate);
+    let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+    if (end.getDate() < start.getDate()) months -= 1;
+    months = Math.max(0, months);
+    const years = Math.floor(months / 12);
+    const remainder = months % 12;
+    const tenure = [
+      years ? `${years} year${years === 1 ? "" : "s"}` : "",
+      remainder ? `${remainder} month${remainder === 1 ? "" : "s"}` : "",
+    ].filter(Boolean).join(" ") || "less than a month";
+    const exitTypeLabels = {
+      RESIGNATION: "Resignation",
+      TERMINATION: "Termination",
+      RETIREMENT: "Retirement",
+      MUTUAL_SEPARATION: "Mutual separation",
+    };
+
     // Base document envelope
     const baseData = {
       docType,
@@ -1296,11 +1371,14 @@ class OffboardingService {
         branch: employee.branch?.name || "Main HQ",
         joiningDate: formatDateStr(joiningDate),
         lastWorkingDay: formatDateStr(exitDate),
+        tenure,
         status: employee.status,
       },
       exit: {
         id: exit.id,
         exitType: exit.exitType,
+        exitTypeLabel: exitTypeLabels[exit.exitType] || exit.exitType,
+        referenceNo: `EXIT-${String(employee.employeeCode || "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase() || "EMP"}-${exit.id.slice(0, 6).toUpperCase()}`,
         status: exit.status,
         resignationDate: formatDateStr(exit.resignationDate),
         reason: exit.reason,
