@@ -9,9 +9,7 @@ const { assertRealImage } = require("../middleware/upload.middleware");
 const { assertStorageAvailable, addStorageObject, removeStorageObject } = require("./storage-quota.service");
 const ssoService = require("./sso.service");
 const { isValidTimeZone } = require("../utils/datetime");
-const { DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates, presentExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
-const { DEFAULT_OFFER_LETTER_TEMPLATE, normalizeOfferLetterTemplate } = require("../utils/offerLetterTemplate");
-const { assertSniffedType } = require("../middleware/upload.middleware");
+const { ASSET_FIELDS: EXIT_ASSET_FIELDS, DEFAULT_EXIT_DOCUMENT_TEMPLATES, normalizeExitDocumentTemplates, presentExitDocumentTemplates } = require("../utils/exitDocumentTemplate");
 const HR_ACCESS_AREAS = ["DASHBOARD", "ATTENDANCE", "EMPLOYEES", "ROLES", "APPROVALS", "ONBOARDING", "PAYROLL", "REPORTS", "AUDIT", "ANNOUNCEMENTS", "BRANCHES", "POLICIES", "SHOOTS"];
 const DEFAULT_HR_ACCESS = Object.fromEntries(HR_ACCESS_AREAS.map((area) => [area, true]));
 const DEFAULT_EMPLOYEE_ACCESS = { DASHBOARD: true, ATTENDANCE: true, EMPLOYEES: false, ROLES: false, APPROVALS: false, ONBOARDING: false, PAYROLL: true, REPORTS: false, ANNOUNCEMENTS: true, BRANCHES: false, POLICIES: false, SHOOTS: true };
@@ -233,7 +231,8 @@ async function updateExitDocumentTemplates(organizationId, payload) {
   const resetToDefaults = Object.keys(incoming).length === 0;
   const base = resetToDefaults ? DEFAULT_EXIT_DOCUMENT_TEMPLATES : current;
   const branding = { ...base.branding, ...(incoming.branding || {}) };
-  for (const field of ["signatureImageUrl", "stampImageUrl", "backgroundImageUrl"]) {
+  // Images change only through the upload and remove endpoints; the editor sends back the presented route.
+  for (const field of Object.values(EXIT_ASSET_FIELDS)) {
     const value = incoming.branding?.[field];
     if (value === undefined || (typeof value === "string" && value.startsWith("/api/organization/exit-document-assets/"))) branding[field] = current.branding[field];
   }
@@ -243,10 +242,8 @@ async function updateExitDocumentTemplates(organizationId, payload) {
 }
 
 const exitAssetField = (kind) => {
-  if (kind === "signature") return "signatureImageUrl";
-  if (kind === "stamp") return "stampImageUrl";
-  if (kind === "background") return "backgroundImageUrl";
-  throw Object.assign(new Error("Asset type must be signature, stamp, or background."), { statusCode: 400 });
+  if (Object.prototype.hasOwnProperty.call(EXIT_ASSET_FIELDS, kind)) return EXIT_ASSET_FIELDS[kind];
+  throw Object.assign(new Error("Asset type must be signature, stamp, background, header, or footer."), { statusCode: 400 });
 };
 
 const cloudinaryPublicId = (reference) => {
@@ -272,8 +269,8 @@ async function cleanupExitDocumentAsset(organizationId, reference) {
 async function uploadExitDocumentAsset(organizationId, kind, file) {
   const field = exitAssetField(kind);
   if (!file?.buffer) throw Object.assign(new Error("Choose an image to upload."), { statusCode: 400 });
-  if (kind === "background" && !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
-    throw Object.assign(new Error("Background templates must be PNG, JPG, or WEBP images."), { statusCode: 415 });
+  if (["background", "header", "footer"].includes(kind) && !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
+    throw Object.assign(new Error("Letterhead images must be PNG, JPG, or WEBP."), { statusCode: 415 });
   }
   assertRealImage(file);
   await assertStorageAvailable(organizationId, file.buffer.length);
@@ -337,39 +334,4 @@ async function removeExitDocumentAsset(organizationId, kind) {
   return presentExitDocumentTemplates(templates);
 }
 
-async function getOfferLetterTemplate(organizationId) {
-  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
-  return normalizeOfferLetterTemplate(org?.hrAccess?.OFFER_LETTER_TEMPLATE || DEFAULT_OFFER_LETTER_TEMPLATE);
-}
-
-async function updateOfferLetterTemplate(organizationId, payload) {
-  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
-  const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
-  const template = normalizeOfferLetterTemplate(payload || {});
-  await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, OFFER_LETTER_TEMPLATE: template } } });
-  return template;
-}
-
-async function uploadOfferLetterTemplate(organizationId, file) {
-  if (!file?.buffer || !["application/pdf", "application/x-pdf"].includes(String(file.mimetype || "").toLowerCase())) {
-    throw Object.assign(new Error("Upload a PDF offer letter template."), { statusCode: 415 });
-  }
-  assertSniffedType(file);
-  await assertStorageAvailable(organizationId, file.buffer.length);
-  let pdf;
-  if (String(process.env.STORAGE_PROVIDER || "").toLowerCase() === "s3") {
-    const uploaded = await uploadS3Buffer(file.buffer, { organizationId, folder: "onboarding", contentType: "application/pdf" });
-    pdf = { provider: "s3", key: uploaded.key, fileName: file.originalname || "offer-letter-template.pdf", bytes: uploaded.bytes };
-  } else {
-    const uploaded = await uploadBuffer(file.buffer, { folder: `workpulse/${organizationId}/onboarding`, resource_type: "raw", type: "upload", format: "pdf" });
-    pdf = { provider: "cloudinary", key: uploaded.public_id, url: uploaded.secure_url || uploaded.url, fileName: file.originalname || "offer-letter-template.pdf", bytes: uploaded.bytes || file.buffer.length };
-  }
-  await addStorageObject({ organizationId, provider: pdf.provider, storageKey: pdf.key, bytes: pdf.bytes, mimeType: "application/pdf", purpose: "onboarding" });
-  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
-  const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
-  const template = normalizeOfferLetterTemplate({ ...(hrAccess.OFFER_LETTER_TEMPLATE || {}), pdf });
-  await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, OFFER_LETTER_TEMPLATE: template } } });
-  return template;
-}
-
-module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, uploadExitDocumentAsset, getExitDocumentAsset, removeExitDocumentAsset, getOfferLetterTemplate, updateOfferLetterTemplate, uploadOfferLetterTemplate };
+module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, uploadExitDocumentAsset, getExitDocumentAsset, removeExitDocumentAsset };
