@@ -1,4 +1,5 @@
 const express = require("express");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const notificationService = require("../services/notification.service");
 const emailService = require("../services/email.service");
 const whatsappService = require("../services/whatsapp.service");
@@ -134,7 +135,7 @@ router.post("/test-email", adminOnly, async (req, res) => {
       badge: "Diagnostic Test",
       badgeColor: "#10b981",
       companyName: req.user.organization?.name,
-      companyLogoUrl: req.user.organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(req.user.organization),
       contentHtml: `
         <p class="text">Hello <strong>${req.user.name || "Colleague"}</strong>,</p>
         <p class="text">This is a verified test email sent from the <strong>Clocked Automation & Communication Gateway</strong>.</p>

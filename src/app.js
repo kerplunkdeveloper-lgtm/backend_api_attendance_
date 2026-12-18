@@ -68,6 +68,7 @@ const apikeyRoutes = require("./routes/apikey.routes");
 const webhookRoutes = require("./routes/webhook.routes");
 const supportRoutes = require("./routes/support.routes");
 const billingWebhookRoutes = require("./routes/billing.webhook.routes");
+const emailAssetRoutes = require("./routes/email-assets.routes");
 const { apiRateLimiter } = require("./middleware/rateLimiter.middleware");
 const { auditLogger } = require("./middleware/audit.middleware");
 const { errorHandler } = require("./middleware/errorHandler.middleware");
@@ -171,6 +172,8 @@ app.use(
   },
   ),
 );
+// Email images are fetched by mail apps and their proxies: no session, cached, signed per file.
+app.use("/api/public/email-assets", emailAssetRoutes);
 app.use(apiRateLimiter);
 app.use(auditLogger);
 app.use("/api/auth", authRoutes);

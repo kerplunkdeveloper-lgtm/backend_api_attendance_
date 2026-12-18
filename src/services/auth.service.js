@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const { emailLogoUrl } = require("../utils/emailAssets");
 const crypto = require("crypto");
 const prisma = require("../config/database");
 const {
@@ -295,7 +296,7 @@ const register = async ({
       code: verificationCode,
       expiresIn: "15 minutes",
       companyName: user.organization?.name,
-      companyLogoUrl: user.organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(user.organization),
     },
   );
 
@@ -313,7 +314,7 @@ const register = async ({
       unlockCode,         // plaintext — only sent once in this email
       plan: planMeta.plan,
       loginUrl,
-      companyLogoUrl: user.organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(user.organization),
     }
   ).catch((err) => console.warn("[Register] Unlock code email failed:", err.message));
 
@@ -427,7 +428,7 @@ const resendVerificationCode = async (email) => {
         code: verificationCode,
         expiresIn: "15 minutes",
         companyName: candidate.organization?.name,
-        companyLogoUrl: candidate.organization?.logoUrl,
+        companyLogoUrl: emailLogoUrl(candidate.organization),
       });
       if (!result?.success) {
         deliveryFailed = true;
@@ -1027,7 +1028,7 @@ const forgotPassword = async (email) => {
       resetUrl,
       expiresIn: "60 minutes",
       companyName: user.organization?.name,
-      companyLogoUrl: user.organization?.logoUrl,
+      companyLogoUrl: emailLogoUrl(user.organization),
     });
     resetUrls.push(resetUrl);
   }
@@ -1072,7 +1073,7 @@ const sendAdminPasswordReset = async (organizationId, userId) => {
     resetUrl,
     expiresIn: "60 minutes",
     companyName: user.organization?.name,
-    companyLogoUrl: user.organization?.logoUrl,
+    companyLogoUrl: emailLogoUrl(user.organization),
   });
   return { success: true, email: user.email, delivered: delivery?.success !== false };
 };
