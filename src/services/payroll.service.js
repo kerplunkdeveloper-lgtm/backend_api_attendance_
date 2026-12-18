@@ -13,6 +13,12 @@ const { getScheduledDurationMinutes } = require("../utils/shiftCalculator");
 const { calculatePauseDeduction, applyPauseDailyCap } = require("../utils/pauseDeduction");
 const { resolveStoredAssetUrl } = require("./payslip-template.service");
 
+const buildOvertimeTotals = ({ regularOvertimeMinutes, weeklyOffWorkMinutes, countWeeklyOffAsOvertime }) => {
+  const overtimeMinutes = Number(regularOvertimeMinutes || 0)
+    + (countWeeklyOffAsOvertime ? Number(weeklyOffWorkMinutes || 0) : 0);
+  return { overtimeMinutes, overtimeHours: round2(overtimeMinutes / 60) };
+};
+
 // Payroll preview must remain usable while an additive payroll migration is
 // being rolled out. Prisma reports both a missing table and a missing column
 // as schema errors; those optional features should contribute zero rather than
@@ -165,7 +171,7 @@ const ytdFieldFor = (line, map, prefixes) => map[line.label] || Object.entries(p
 const YTD_SELECT = { month: true, year: true, status: true, baseSalary: true, hra: true, transport: true, special: true, otherAllowance: true, overtimePay: true, weeklyOffWorkPay: true, travelAllowance: true, reimbursements: true, unpaidLeaveDeduction: true, lateDeduction: true, hoursShortfallDeduction: true, permissionDeduction: true, breakDeduction: true, lunchDeduction: true, pfDeduction: true, esiDeduction: true, ptDeduction: true, tdsDeduction: true, loanRecovery: true, grossSalary: true, allowancesTotal: true, deductionsTotal: true, netSalary: true };
 
 /** A tenant-visible, auditable day ledger used by payroll preview and payslips. */
-const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, approvedDayOffWorkKeys = new Set(), attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, weeklyOffWorkMultiplier = 1, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
+const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holidayByKey = new Map(), attendanceByKey, approvedOvertimeByKey, approvedDayOffWorkKeys = new Set(), attendanceOvertimeAllowed = true, permissionMinutesByKey = new Map(), unpaidLeaveKeys, halfDayLeaveByKey = new Map(), companyLeaveByKey, todayKey, dailyRate, hourlyRate, requiredProductiveMinutes = 480, overtimeMultiplier, weeklyOffWorkMultiplier = 1, weeklyOffWorkCountsAsOvertime = false, lateComingRules, maxLatesBeforeDeduction, lateDeductionPercent, pausePolicy = {}, allowedBreakMinutes = 0, allowedLunchMinutes = 0, pauseHourlyRate = hourlyRate, halfDaySalaryMode = "HALF_DAY_RATE", halfDayThresholdMinutes = 240, shortHoursPolicies = [] }) => {
   const rows = [];
   let lateCount = 0;
   const lateRules = (lateComingRules || []).filter((rule) => rule.isActive && Number(rule.lateDays) > 0 && Number(rule.lopDays) > 0);
@@ -262,10 +268,15 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     // When overtime approval is required, raw extra attendance time is not
     // payable by itself. An approved full-day day-off request is also valid OT
     // authorization for the actual hours punched on that weekly off/holiday.
-    const overtimeMinutes = ((attendanceOvertimeAllowed || approvedDayOffWork) && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
+    const regularOvertimeMinutes = ((attendanceOvertimeAllowed || approvedDayOffWork) && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
+    // Pay week-off work only after checkout closes the punch and the final
+    // productive minutes (including pauses) are known.
+    const weeklyOffWorkMinutes = weekOff && attendance?.checkIn && attendance?.checkOut ? recordedWorkingMinutes : 0;
+    const overtimeMinutes = regularOvertimeMinutes + (weeklyOffWorkCountsAsOvertime ? weeklyOffWorkMinutes : 0);
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
-    const weeklyOffWorkMinutes = weekOff ? recordedWorkingMinutes : 0;
-    const weeklyOffWorkPay = round2((weeklyOffWorkMinutes / 60) * Number(hourlyRate || 0) * Number(weeklyOffWorkMultiplier || 1));
+    const weeklyOffWorkPay = weeklyOffWorkCountsAsOvertime
+      ? 0
+      : round2((weeklyOffWorkMinutes / 60) * Number(hourlyRate || 0) * Number(weeklyOffWorkMultiplier || 1));
     // On a half-day leave only the working half has an hours target, so the
     // leave half is never charged again as short hours. A half day marked
     // without punches has no hours to measure.
@@ -879,6 +890,7 @@ class PayrollService {
       requiredProductiveMinutes: productiveMinutesForShift(employee.shift),
       overtimeMultiplier,
       weeklyOffWorkMultiplier: Number(policy.weeklyOffWorkMultiplier || 1),
+      weeklyOffWorkCountsAsOvertime: Boolean(policy.weeklyOffWorkCountsAsOvertime),
       lateComingRules,
       shortHoursPolicies,
       maxLatesBeforeDeduction,
@@ -1004,8 +1016,13 @@ class PayrollService {
       totalOvertimeMinutes = approvedShootSettlements.reduce((sum, row) => sum + Number(row.approvedShootOtMinutes || 0), 0);
     }
 
-    const overtimeHours = round2(totalOvertimeMinutes / 60);
-    const overtimePay = money.multiply(hourlyRate, totalOvertimeMinutes / 60 * overtimeMultiplier);
+    const weeklyOffWorkedMinutes = dailyPayroll.reduce((sum, row) => sum + Number(row.weeklyOffWorkMinutes || 0), 0);
+    const { overtimeMinutes, overtimeHours } = buildOvertimeTotals({
+      regularOvertimeMinutes: totalOvertimeMinutes,
+      weeklyOffWorkMinutes: weeklyOffWorkedMinutes,
+      countWeeklyOffAsOvertime: policy.weeklyOffWorkCountsAsOvertime,
+    });
+    const overtimePay = money.multiply(hourlyRate, overtimeMinutes / 60 * overtimeMultiplier);
 
     // Permission hours approved in this cycle. The monthly allowance covers the first hours in
     // each cycle; hours beyond it are charged at the hourly rate.
@@ -1149,7 +1166,7 @@ class PayrollService {
         weekOffDays: dayCounts.weekOffDays,
         companyLeaveDays: dayCounts.companyLeaveDays,
         companyLeaveList,
-        overtimeMinutes: totalOvertimeMinutes,
+        overtimeMinutes,
         overtimeHours,
         overtimePay,
         weeklyOffWorkPay,
@@ -2691,6 +2708,7 @@ class PayrollService {
 
 module.exports = new PayrollService();
 module.exports.buildDailyPayrollLedger = buildDailyPayrollLedger;
+module.exports.buildOvertimeTotals = buildOvertimeTotals;
 module.exports.productiveMinutesForShift = productiveMinutesForShift;
 module.exports.periodFromJoiningDate = periodFromJoiningDate;
 module.exports.payrollEmployeeWhere = payrollEmployeeWhere;

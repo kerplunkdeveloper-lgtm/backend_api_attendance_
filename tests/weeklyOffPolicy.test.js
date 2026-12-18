@@ -77,6 +77,13 @@ describe("company weekly off policy", () => {
     assert.equal(shiftWrites.length, 0);
   });
 
+  it("saves whether weekly-off work hours count in employee OT hours", async () => {
+    const enabled = await policyService.upsertPolicy("org-1", { weeklyOffWorkCountsAsOvertime: true });
+    assert.equal(enabled.weeklyOffWorkCountsAsOvertime, true);
+    const disabled = await policyService.upsertPolicy("org-1", { weeklyOffWorkCountsAsOvertime: false });
+    assert.equal(disabled.weeklyOffWorkCountsAsOvertime, false);
+  });
+
   it("rejects an invalid weekly off before touching any shift", async () => {
     await assert.rejects(() => policyService.upsertPolicy("org-1", { weeklyOffDays: "9" }), (e) => e.statusCode === 400);
     assert.equal(shiftWrites.length, 0);

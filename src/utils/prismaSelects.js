@@ -46,6 +46,7 @@ const policySelect = {
   payrollCycleEndDay: true,
   payrollDayBasis: true,
   weeklyOffWorkMultiplier: true,
+  weeklyOffWorkCountsAsOvertime: true,
   halfDayThresholdMinutes: true,
   halfDaySalaryMode: true,
   pauseOverdueAlertEnabled: true,

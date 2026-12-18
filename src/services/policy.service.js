@@ -37,6 +37,7 @@ const DEFAULT_POLICY = {
   payrollCycleEndDay: 31,
   payrollDayBasis: "ACTUAL_DAYS",
   weeklyOffWorkMultiplier: 1,
+  weeklyOffWorkCountsAsOvertime: false,
   halfDayThresholdMinutes: 240,
   halfDaySalaryMode: "HALF_DAY_RATE",
   maxLatesBeforeDeduction: 3,
@@ -106,6 +107,7 @@ const normalizePolicy = (policy, organizationId, isDefault = false) => ({
   organizationId,
   lateDeductionPercent: Number(policy?.lateDeductionPercent ?? DEFAULT_POLICY.lateDeductionPercent),
   weeklyOffWorkMultiplier: Number(policy?.weeklyOffWorkMultiplier ?? DEFAULT_POLICY.weeklyOffWorkMultiplier),
+  weeklyOffWorkCountsAsOvertime: Boolean(policy?.weeklyOffWorkCountsAsOvertime ?? DEFAULT_POLICY.weeklyOffWorkCountsAsOvertime),
   halfDaySalaryMode: ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(policy?.halfDaySalaryMode)) ? String(policy.halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode,
   breakDeductionEnabled: Boolean(policy?.breakDeductionEnabled ?? DEFAULT_POLICY.breakDeductionEnabled),
   lunchDeductionEnabled: Boolean(policy?.lunchDeductionEnabled ?? DEFAULT_POLICY.lunchDeductionEnabled),
@@ -192,6 +194,7 @@ class PolicyService {
       payrollCycleEndDay,
       payrollDayBasis,
       weeklyOffWorkMultiplier,
+      weeklyOffWorkCountsAsOvertime,
       halfDayThresholdMinutes,
       halfDaySalaryMode,
       maxLatesBeforeDeduction,
@@ -254,6 +257,7 @@ class PolicyService {
       }
       payload.weeklyOffWorkMultiplier = multiplier;
     }
+    if (weeklyOffWorkCountsAsOvertime !== undefined) payload.weeklyOffWorkCountsAsOvertime = parseBoolean(weeklyOffWorkCountsAsOvertime);
     if (halfDayThresholdMinutes !== undefined) payload.halfDayThresholdMinutes = boundedNumber("Half-day threshold", halfDayThresholdMinutes, { min: 0, max: 1440, integer: true });
     if (halfDaySalaryMode !== undefined) payload.halfDaySalaryMode = ["HALF_DAY_RATE", "PRO_RATA_HOURS"].includes(String(halfDaySalaryMode)) ? String(halfDaySalaryMode) : DEFAULT_POLICY.halfDaySalaryMode;
     if (maxLatesBeforeDeduction !== undefined) payload.maxLatesBeforeDeduction = boundedNumber("Lates before deduction", maxLatesBeforeDeduction, { min: 0, max: 31, integer: true });
@@ -372,6 +376,7 @@ class PolicyService {
         delete legacyPayload.maxPauseDeductionPerDay;
         delete legacyPayload.halfDaySalaryMode;
         delete legacyPayload.weeklyOffWorkMultiplier;
+        delete legacyPayload.weeklyOffWorkCountsAsOvertime;
         delete legacyPayload.pauseOverdueAlertEnabled;
         delete legacyPayload.pauseOverdueRepeatMinutes;
         delete legacyPayload.pauseOverdueMaxReminders;

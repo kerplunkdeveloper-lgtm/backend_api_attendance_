@@ -12,6 +12,65 @@ const {
   toIsoKey,
 } = require("../src/utils/payrollCycle");
 const payrollService = require("../src/services/payroll.service");
+const { buildDailyPayrollLedger } = payrollService;
+
+describe("weekly-off overtime hours setting", () => {
+  it("routes week-off work hours into overtime when enabled", () => {
+    const result = payrollService.buildOvertimeTotals({
+      regularOvertimeMinutes: 90,
+      weeklyOffWorkMinutes: 240,
+      countWeeklyOffAsOvertime: true,
+    });
+    assert.deepEqual(result, { overtimeMinutes: 330, overtimeHours: 5.5 });
+  });
+
+  it("leaves week-off work out of overtime when disabled", () => {
+    const result = payrollService.buildOvertimeTotals({
+      regularOvertimeMinutes: 90,
+      weeklyOffWorkMinutes: 240,
+      countWeeklyOffAsOvertime: false,
+    });
+    assert.deepEqual(result, { overtimeMinutes: 90, overtimeHours: 1.5 });
+  });
+
+  it("counts and pays week-off hours only after the attendance punch is closed", () => {
+    const period = getPayrollPeriod(2, 2027, 1, 7);
+    const ledgerFor = (checkOut, weeklyOffWorkCountsAsOvertime = false) => buildDailyPayrollLedger({
+      period,
+      asOf: period.end,
+      workingDays: new Set([1, 2, 3, 4, 5, 6]),
+      holidayKeys: new Set(),
+      attendanceByKey: new Map([[
+        "2027-02-07",
+        { status: "PRESENT", checkIn: new Date("2027-02-07T09:00:00Z"), checkOut, workingMinutes: 120 },
+      ]]),
+      approvedOvertimeByKey: new Map(),
+      unpaidLeaveKeys: new Set(),
+      companyLeaveByKey: new Map(),
+      todayKey: "2027-02-07",
+      dailyRate: 1000,
+      hourlyRate: 125,
+      requiredProductiveMinutes: 480,
+      overtimeMultiplier: 1.5,
+      weeklyOffWorkMultiplier: 2,
+      weeklyOffWorkCountsAsOvertime,
+    }).find((row) => row.date === "2027-02-07");
+
+    const openPunch = ledgerFor(null);
+    assert.equal(openPunch.weeklyOffWorkMinutes, 0);
+    assert.equal(openPunch.weeklyOffWorkPay, 0);
+
+    const closedPunch = ledgerFor(new Date("2027-02-07T11:00:00Z"));
+    assert.equal(closedPunch.weeklyOffWorkMinutes, 120);
+    assert.equal(closedPunch.weeklyOffWorkPay, 500);
+
+    const closedPunchAsOvertime = ledgerFor(new Date("2027-02-07T11:00:00Z"), true);
+    assert.equal(closedPunchAsOvertime.weeklyOffWorkMinutes, 120); // Still present in the Week-off Work log.
+    assert.equal(closedPunchAsOvertime.weeklyOffWorkPay, 0);
+    assert.equal(closedPunchAsOvertime.overtimeMinutes, 120);
+    assert.equal(closedPunchAsOvertime.overtimePay, 375);
+  });
+});
 
 const range = (period) => [toIsoKey(period.start), toIsoKey(period.end), period.days];
 
