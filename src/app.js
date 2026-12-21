@@ -233,6 +233,7 @@ app.use("/offboarding", offboardingRoutes);
 app.use("/assets", assetRoutes);
 app.use("/auth", authRoutes);
 app.use("/departments", departmentRoutes);
+app.use("/org-chart", orgChartRoutes);
 app.use("/branches", branchRoutes);
 app.use("/employees", employeeRoutes);
 app.use("/shifts", shiftRoutes);

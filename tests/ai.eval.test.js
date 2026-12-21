@@ -48,7 +48,9 @@ const ROUTING_CASES = [
   ["Why is my punch-in not working today?", "EMPLOYEE", MODEL],
   ["How do I correct my punch out from yesterday?", "EMPLOYEE", MODEL],
   ["Who punched in late today?", "MANAGER", "todayLate"],
-  ["How many leaves are remaining?", "EMPLOYEE", MODEL],
+  // Answered straight from the employee's own leave balance (route added with the AI assistant overhaul).
+  ["How many leaves are remaining?", "EMPLOYEE", "myLeaveBalance"],
+  ["How many leaves does my team have left?", "MANAGER", MODEL],
   ["Is my leave today approved?", "EMPLOYEE", MODEL],
   ["Who is on leave today?", "EMPLOYEE", MODEL],
   ["Show all employees with code, branch, and status", "HR", MODEL],
