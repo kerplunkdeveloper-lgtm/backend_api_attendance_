@@ -991,6 +991,7 @@ class LeaveService {
           leaveBalance,
           paidLeaveRemainingDays: leaveBalance.paidRemainingDays,
           unpaidLeaveRemainingDays: leaveBalance.unpaidRemainingDays,
+          unpaidLeaveTakenDays: leaveBalance.unpaidTakenDays ?? 0,
         };
       }),
       total,
@@ -1084,6 +1085,7 @@ class LeaveService {
     for (const employeeId of employeeIds) {
       let paidRemainingDays = 0;
       let unpaidRemainingDays = 0;
+      let unpaidTakenDays = 0;
       let releasedPoolDays = 0;
       let grantedPoolDays = 0;
       const remainingByCode = {};
@@ -1098,13 +1100,18 @@ class LeaveService {
         if (type.code) remainingByCode[String(type.code).toUpperCase()] = remaining;
         if (isMonthlyReleased(type)) { releasedPoolDays += remaining; grantedPoolDays += granted; }
         else if (type.isPaid) paidRemainingDays += remaining;
-        else unpaidRemainingDays += remaining;
+        else {
+          unpaidRemainingDays += remaining;
+          unpaidTakenDays += used;
+        }
       }
       paidRemainingDays += Math.min(releasedPoolDays, (releasedByEmployee.get(employeeId) ?? Number.POSITIVE_INFINITY) + grantedPoolDays);
       summary.set(employeeId, {
         year: targetYear,
         paidRemainingDays,
         unpaidRemainingDays,
+        // Unpaid (loss of pay) leave has no real quota, so "taken" is the figure that means something.
+        unpaidTakenDays,
         // Keep the summary extensible: the UI must show only the leave types
         // configured for this organization, not a hardcoded CL/SL pair.
         remainingByLeaveType: remainingByCode,
@@ -1238,8 +1245,9 @@ class LeaveService {
       }
 
       if (status === "APPROVED") {
-        // Update LeaveBalance if paid leave
-        if (request.leaveType.isPaid) {
+        // Every approved leave counts against its balance. Unpaid leave used to be skipped here, so days taken as
+        // loss of pay never showed up anywhere.
+        {
           const year = request.startDate.getUTCFullYear();
           await tx.leaveBalance.upsert({
             where: {
@@ -1459,7 +1467,7 @@ class LeaveService {
 
     return await prisma.$transaction(async (tx) => {
       if (request.status === "APPROVED") {
-        if (request.leaveType.isPaid) {
+        {
           const year = new Date(request.startDate).getUTCFullYear();
           await tx.leaveBalance.updateMany({
             where: {

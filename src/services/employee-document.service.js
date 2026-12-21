@@ -181,6 +181,7 @@ const getDocumentDefinitions = async (organizationId) => {
     description: String(definition.description || "Additional employee document").trim(),
     isMandatory: configured ? configured.has(String(definition.type || "").trim().toUpperCase()) : definition.isMandatory === true,
     hasExpiry: definition.hasExpiry === true,
+    kpiPoints: Math.min(100, Math.max(0, Math.round(Number(definition.kpiPoints) || 0))),
     isCustom: true,
   })).filter((definition) => /^CUSTOM_[A-Z0-9_]+$/.test(definition.type) && definition.label) : [];
   return [...builtIn, ...custom];
@@ -414,6 +415,36 @@ class EmployeeDocumentService {
   }
 
   /** Dashboard-friendly mandatory-document compliance summary. */
+  /** Verified skill-document KPI points per employee, highest first. */
+  async getSkillKpiSummary(organizationId, { branchId } = {}) {
+    const rows = await prisma.employeeDocument.groupBy({
+      by: ["employeeId"],
+      where: {
+        organizationId,
+        status: "VERIFIED",
+        kpiPoints: { gt: 0 },
+        employee: { deletedAt: null, ...(branchId ? { branchId } : {}) },
+      },
+      _sum: { kpiPoints: true },
+      _count: { _all: true },
+    });
+    const employees = await prisma.employee.findMany({
+      where: { id: { in: rows.map((r) => r.employeeId) }, organizationId },
+      select: { id: true, employeeCode: true, firstName: true, lastName: true, designation: true, department: { select: { name: true } } },
+    });
+    const byId = new Map(employees.map((e) => [e.id, e]));
+    const pendingSkillDocuments = await prisma.employeeDocument.count({ where: { organizationId, status: "PENDING", customDocumentType: { not: null } } });
+    const people = rows
+      .map((r) => {
+        const e = byId.get(r.employeeId);
+        if (!e) return null;
+        return { employeeId: e.id, employeeCode: e.employeeCode, name: [e.firstName, e.lastName].filter(Boolean).join(" "), designation: e.designation, department: e.department?.name || "-", points: r._sum.kpiPoints || 0, verifiedSkills: r._count._all };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+    return { people, totalPoints: people.reduce((sum, p) => sum + p.points, 0), pendingSkillDocuments };
+  }
+
   async getMissingDocumentsSummary(organizationId, { branchId, limit = 50 } = {}) {
     const employees = await prisma.employee.findMany({
       where: { organizationId, status: { in: WORKING_STATUSES }, user: { role: { notIn: ["COMPANY_ADMIN", "SUPER_ADMIN"] } }, ...(branchId ? { branchId: String(branchId) } : {}) },
@@ -1152,12 +1183,35 @@ class EmployeeDocumentService {
       throw httpError("Document not found.", 404);
     }
 
+    // Skill documents carry KPI points. They are awarded when HR verifies the document, once per skill per employee
+    // (uploading the same certificate twice does not count twice), and taken back if it is rejected or reopened.
+    let kpiPoints = 0;
+    if (status === "VERIFIED" && existing.customDocumentType) {
+      const definitions = await getDocumentDefinitions(organizationId);
+      const definition = definitions.find((item) => item.isCustom && item.type === existing.customDocumentType);
+      const worth = definition?.kpiPoints || 0;
+      if (worth > 0) {
+        const alreadyAwarded = await prisma.employeeDocument.count({
+          where: {
+            organizationId,
+            employeeId,
+            customDocumentType: existing.customDocumentType,
+            status: "VERIFIED",
+            kpiPoints: { gt: 0 },
+            id: { not: documentId },
+          },
+        });
+        kpiPoints = alreadyAwarded ? 0 : worth;
+      }
+    }
+
     const updated = await prisma.employeeDocument.update({
       where: {
         id: documentId,
       },
       data: {
         status,
+        kpiPoints,
         rejectionReason:
           status === "REJECTED"
             ? (
@@ -1187,10 +1241,10 @@ class EmployeeDocumentService {
 
       const notifMessage =
         status === "VERIFIED"
-          ? `Your ${existing.documentType.replace(
+          ? `Your ${existing.customDocumentType ? "skill" : existing.documentType.replace(
               /_/g,
               " "
-            )} document has been verified and approved.`
+            )} document has been verified and approved.${kpiPoints ? ` +${kpiPoints} KPI points added to your score.` : ""}`
           : status === "REJECTED"
             ? `Your ${existing.documentType.replace(
                 /_/g,

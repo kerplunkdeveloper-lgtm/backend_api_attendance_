@@ -11,6 +11,15 @@ class EmployeeDocumentController {
     }
   }
 
+  async getSkillKpi(req, res, next) {
+    try {
+      const data = await employeeDocumentService.getSkillKpiSummary(req.user.organizationId, req.query);
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async getPendingDocuments(req, res, next) {
     try {
       const data = await employeeDocumentService.getPendingDocuments(
@@ -323,6 +332,7 @@ const controller = new EmployeeDocumentController();
 // Bind methods to controller instance
 controller.getDocuments = controller.getDocuments.bind(controller);
 controller.getPendingDocuments = controller.getPendingDocuments.bind(controller);
+controller.getSkillKpi = controller.getSkillKpi.bind(controller);
 controller.getDocumentContent = controller.getDocumentContent.bind(controller);
 controller.uploadDocument = controller.uploadDocument.bind(controller);
 controller.replaceOrUpdateDocument =

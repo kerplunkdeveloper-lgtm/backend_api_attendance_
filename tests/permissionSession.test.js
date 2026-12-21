@@ -8,6 +8,7 @@ const indiaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", ye
 const today = new Date(`${indiaDay}T00:00:00.000Z`);
 let request;
 let updateData;
+let attendanceToday = null;
 
 mockPrisma({
   organization: {
@@ -15,6 +16,9 @@ mockPrisma({
   },
   employee: {
     findFirst: async () => ({ id: "emp-1", userId: "user-1", branchId: "branch-1", user: { role: "EMPLOYEE" } }),
+  },
+  attendance: {
+    findUnique: async () => attendanceToday,
   },
   branch: {
     findMany: async () => [{ id: "branch-1", name: "HQ", latitude: 11.94, longitude: 79.80, radiusMeters: 200 }],
@@ -53,4 +57,29 @@ test("permission start and end capture time and office location", async () => {
   await permissionService.endSession("org-1", "user-1", "permission-1", { latitude: 11.9401, longitude: 79.8001, locationLabel: "HQ" });
   assert.ok(updateData.endedAt);
   assert.equal(updateData.endLocation, "HQ");
+});
+
+test("permission start and end work from home without the office geofence", async () => {
+  attendanceToday = { status: "WORK_FROM_HOME", wfhNote: "WORK_FROM_HOME: Alapakkam", checkIn: new Date(), checkOut: null };
+  request = { id: "permission-1", organizationId: "org-1", employeeId: "emp-1", date: today, status: "APPROVED", startedAt: null, endedAt: null };
+  // 46 km from the office and no coordinates at all: both must be accepted while working from home.
+  await permissionService.startSession("org-1", "user-1", "permission-1", { latitude: 13.0, longitude: 80.2 });
+  assert.ok(updateData.startedAt);
+  assert.equal(updateData.startLocation, "Work from home");
+
+  request.startedAt = new Date(Date.now() - 60_000);
+  await permissionService.endSession("org-1", "user-1", "permission-1", {});
+  assert.ok(updateData.endedAt);
+  assert.equal(updateData.endLatitude, null);
+  attendanceToday = null;
+});
+
+test("an office punch-in still needs the geofence for permission", async () => {
+  attendanceToday = { status: "PRESENT", wfhNote: null, checkIn: new Date(), checkOut: null };
+  request = { id: "permission-1", organizationId: "org-1", employeeId: "emp-1", date: today, status: "APPROVED", startedAt: null, endedAt: null };
+  await assert.rejects(
+    () => permissionService.startSession("org-1", "user-1", "permission-1", { latitude: 13.0, longitude: 80.2 }),
+    (error) => error.statusCode === 403,
+  );
+  attendanceToday = null;
 });

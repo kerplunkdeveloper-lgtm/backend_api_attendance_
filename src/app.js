@@ -21,6 +21,7 @@ const storageConfigured = storageProvider === "s3"
 
 const authRoutes = require("./routes/auth.routes");
 const departmentRoutes = require("./routes/department.routes");
+const orgChartRoutes = require("./routes/org-chart.routes");
 const branchRoutes = require("./routes/branch.routes");
 const employeeRoutes = require("./routes/employee.routes");
 const shiftRoutes = require("./routes/shift.routes");
@@ -78,7 +79,7 @@ const {
 } = require("./middleware/requestSecurity.middleware");
 
 const app = express();const API_ROUTE_GROUPS = [
-  ["auth", "/api/auth"], ["departments", "/api/departments"], ["branches", "/api/branches"], ["employees", "/api/employees"], ["shifts", "/api/shifts"], ["attendance", "/api/attendance"], ["corrections", "/api/attendance/corrections"], ["day-off-work", "/api/attendance/day-off-work"], ["shoot-requests", "/api/attendance/shoot-requests"], ["leaves", "/api/leaves"], ["work-from-home", "/api/work-from-home"], ["permissions", "/api/permissions"], ["company-leaves", "/api/company-leaves"], ["payroll", "/api/payroll"], ["reports", "/api/reports"], ["analytics", "/api/analytics"], ["jobs", "/api/jobs"], ["notifications", "/api/notifications"], ["devices", "/api/devices"], ["audit-logs", "/api/audit-logs"], ["holidays", "/api/holidays"], ["onboarding", "/api/onboarding"], ["upload", "/api/upload"], ["expenses", "/api/expenses"], ["policy", "/api/policy"], ["travel-allowances", "/api/travel-allowances"], ["compoff", "/api/compoff"], ["overtime", "/api/overtime"], ["shift-overrides", "/api/shift-overrides"], ["offboarding", "/api/offboarding"], ["assets", "/api/assets"], ["billing", "/api/billing"], ["admin-billing", "/api/admin/billing"], ["platform-admin", "/api/admin/platform"], ["chat", "/api/chat"], ["ai", "/api/ai"], ["biometric", "/api/biometric"], ["organization", "/api/organization"], ["loans", "/api/loans"], ["announcements", "/api/announcements"], ["appraisals", "/api/appraisals"], ["api-keys", "/api/api-keys"], ["webhooks", "/api/webhooks"], ["support", "/api/support"], ["integrations", "/api/integrations"],
+  ["auth", "/api/auth"], ["departments", "/api/departments"], ["org-chart", "/api/org-chart"], ["branches", "/api/branches"], ["employees", "/api/employees"], ["shifts", "/api/shifts"], ["attendance", "/api/attendance"], ["corrections", "/api/attendance/corrections"], ["day-off-work", "/api/attendance/day-off-work"], ["shoot-requests", "/api/attendance/shoot-requests"], ["leaves", "/api/leaves"], ["work-from-home", "/api/work-from-home"], ["permissions", "/api/permissions"], ["company-leaves", "/api/company-leaves"], ["payroll", "/api/payroll"], ["reports", "/api/reports"], ["analytics", "/api/analytics"], ["jobs", "/api/jobs"], ["notifications", "/api/notifications"], ["devices", "/api/devices"], ["audit-logs", "/api/audit-logs"], ["holidays", "/api/holidays"], ["onboarding", "/api/onboarding"], ["upload", "/api/upload"], ["expenses", "/api/expenses"], ["policy", "/api/policy"], ["travel-allowances", "/api/travel-allowances"], ["compoff", "/api/compoff"], ["overtime", "/api/overtime"], ["shift-overrides", "/api/shift-overrides"], ["offboarding", "/api/offboarding"], ["assets", "/api/assets"], ["billing", "/api/billing"], ["admin-billing", "/api/admin/billing"], ["platform-admin", "/api/admin/platform"], ["chat", "/api/chat"], ["ai", "/api/ai"], ["biometric", "/api/biometric"], ["organization", "/api/organization"], ["loans", "/api/loans"], ["announcements", "/api/announcements"], ["appraisals", "/api/appraisals"], ["api-keys", "/api/api-keys"], ["webhooks", "/api/webhooks"], ["support", "/api/support"], ["integrations", "/api/integrations"],
 ];
 
 
@@ -178,6 +179,7 @@ app.use(apiRateLimiter);
 app.use(auditLogger);
 app.use("/api/auth", authRoutes);
 app.use("/api/departments", departmentRoutes);
+app.use("/api/org-chart", orgChartRoutes);
 app.use("/api/branches", branchRoutes);
 app.use("/api/employees", employeeRoutes);
 app.use("/api/shifts", shiftRoutes);

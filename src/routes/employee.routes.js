@@ -71,6 +71,12 @@ router.get(
 );
 
 router.get(
+  "/documents/skill-kpi",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"),
+  employeeDocumentController.getSkillKpi,
+);
+
+router.get(
   "/documents/pending",
   authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"),
   employeeDocumentController.getPendingDocuments,

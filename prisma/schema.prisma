@@ -162,6 +162,7 @@ model Organization {
 
   branches             Branch[]
   departments          Department[]
+  orgChartNodes        OrgChartNode[]
   users                User[]
   employees            Employee[]
   shifts               Shift[]
@@ -774,6 +775,42 @@ model Department {
   @@unique([organizationId, name])
 }
 
+// One box in the company structure chart (Founder, Manager, HR, Web Developer ...). Built by admins/HR and shown
+// read-only to every employee. It is a drawn chart, separate from Employee.reportingManagerId. parentId makes the
+// tree; a box can hold several people (two founders), each a real employee or just a typed name.
+model OrgChartNode {
+  id             String   @id @default(uuid())
+  organizationId String
+  parentId       String?
+  title          String
+  color          String   @default("indigo")
+  note           String?
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent       OrgChartNode?    @relation("OrgChartTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children     OrgChartNode[]   @relation("OrgChartTree")
+  members      OrgChartMember[]
+
+  @@index([organizationId, parentId, sortOrder])
+}
+
+model OrgChartMember {
+  id         String  @id @default(uuid())
+  nodeId     String
+  employeeId String?
+  personName String?
+  sortOrder  Int     @default(0)
+
+  node     OrgChartNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  employee Employee?    @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+
+  @@index([nodeId, sortOrder])
+  @@index([employeeId])
+}
+
 // A job title that belongs to one department (for example "Senior Editor" in Production). Employees keep their
 // designation as plain text, so removing a title here never changes anyone's profile.
 model Designation {
@@ -1060,6 +1097,7 @@ model Employee {
   shift                    Shift?                    @relation(fields: [shiftId], references: [id])
   reportingManager         Employee?                 @relation("EmployeeReports", fields: [reportingManagerId], references: [id])
   directReports            Employee[]                @relation("EmployeeReports")
+  orgChartMembers          OrgChartMember[]
   attendances              Attendance[]
   corrections              AttendanceCorrection[]
   leaveRequests            LeaveRequest[]
@@ -2035,6 +2073,8 @@ model EmployeeDocument {
   mimeType           String?
   status             DocumentVerificationStatus @default(PENDING)
   rejectionReason    String?
+  // KPI points this document earned once verified (from the skill document's points; 0 for ordinary documents).
+  kpiPoints          Int                        @default(0)
   verifiedBy         String?
   verifiedAt         DateTime?
   expiryDate         DateTime?                  @db.Date
@@ -2052,6 +2092,7 @@ model EmployeeDocument {
   @@index([employeeId])
   @@index([documentType])
   @@index([expiryDate])
+  @@index([organizationId, status, kpiPoints])
 }
 
 // ─── Offboarding & Full & Final (F&F) Settlement ─────────────────────────────
