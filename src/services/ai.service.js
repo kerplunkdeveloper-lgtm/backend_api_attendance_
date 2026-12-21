@@ -127,11 +127,11 @@ function cosineSimilarity(a, b) {
 
 const policySynonyms = { salary: ["pay", "wage", "payroll", "deduction"], leave: ["holiday", "vacation", "time off"], attendance: ["punch", "check-in", "check-out", "late"], document: ["proof", "certificate", "compliance"], remote: ["wfh", "work from home", "work-from-home"] };
 
-function assertEnabled() {
+function assertEnabled({ requireProvider = true } = {}) {
   if (String(process.env.AI_ASSISTANT_ENABLED).toLowerCase() !== "true") {
     throw Object.assign(fail("AI Assistant is disabled for this environment.", 503), { code: "AI_ASSISTANT_DISABLED", expose: true });
   }
-  if (!process.env.OPENAI_API_KEY) {
+  if (requireProvider && !process.env.OPENAI_API_KEY) {
     throw Object.assign(fail("AI Assistant is not configured on the backend.", 503), { code: "AI_PROVIDER_NOT_CONFIGURED", expose: true });
   }
 }
@@ -655,6 +655,7 @@ function routeQuestion(message, role) {
   const value = String(message || "").toLowerCase().replace(/[‘’]/g, "'").trim();
   if (!value || value.length > 300) return null;
   if (/\b(daily briefing|exception briefing|today'?s exceptions|what needs (my )?attention|attention queue|autopilot)\b/.test(value)) return "dailyBriefing";
+  if (/\b(leave balance|remaining leaves?|leaves? (left|remaining|available)|how many (of my )?leaves? (do i have|are|remain|remaining|left|available))\b/.test(value) && !/\b(team|employees|staff|everyone|all|policy|apply|request|approv)\b/.test(value)) return "myLeaveBalance";
   const todayOnly = TODAY_WORDS.test(value) && !OTHER_PERIOD.test(value);
   if (todayOnly && /\b(absent|absentees|not present|did not come|didn't come)\b/.test(value) && TEAM_WORDS.test(value)) return "todayAbsent";
   if (todayOnly && /\b(late|tardy|late coming|came late)\b/.test(value) && TEAM_WORDS.test(value)) return "todayLate";
@@ -742,8 +743,26 @@ function formatHoursWords(minutes) {
   return `${mins} mins`;
 }
 
-async function answerRoute(user, route, text, selectedEmployeeId) {
+async function answerRoute(user, route, text, selectedEmployeeId, conversationId) {
   if (route === "dailyBriefing") { const data = await getDailyExceptionBriefing(user); return { answer: dailyBriefingAnswer(data), insights: [{ tool: "getDailyExceptionBriefing", data }] }; }
+  if (route === "myLeaveBalance") {
+    let data;
+    try {
+      data = await runTool(user, "getMyLeaveBalance", {}, selectedEmployeeId, conversationId);
+      await auditTool(user, conversationId, "getMyLeaveBalance", {}, true);
+    } catch (error) {
+      await auditTool(user, conversationId, "getMyLeaveBalance", {}, false);
+      throw error;
+    }
+    const lines = data.balances.map((balance) => `| ${balance.type} | ${balance.available} | ${balance.used} | ${balance.allocated} |`);
+    const balanceTable = lines.length
+      ? `| Leave type | Remaining | Used | Allocated |\n|---|---:|---:|---:|\n${lines.join("\n")}`
+      : "No leave balances are available for this year.";
+    const pending = data.pendingRequests.length
+      ? `\n\n**Pending requests:**\n${data.pendingRequests.map((item) => `- ${item.type}: ${item.days} day(s), ${isoDay(item.startDate)} to ${isoDay(item.endDate)}`).join("\n")}`
+      : "";
+    return { answer: `**Your leave balance for ${data.year}**\n\n${balanceTable}${pending}`, insights: [{ tool: "getMyLeaveBalance", data }] };
+  }
   if (route === "todayAbsent") { const data = await getTodayAbsentSummary(user); return { answer: todayAbsentAnswer(data), insights: [{ tool: "getTodayAbsentSummary", data }] }; }
   if (route === "todayLate") { const data = await getTodayLateSummary(user); return { answer: todayLateAnswer(data), insights: [{ tool: "getTodayLateSummary", data }] }; }
   if (route === "todayLeave") { const data = await getTodayLeaveSummary(user); return { answer: todayLeaveAnswer(data), insights: [{ tool: "getTodayLeaveSummary", data }] }; }
@@ -1012,7 +1031,7 @@ const TOOL_STATUS = {
  * always the final, saved answer.
  */
 async function chat({ user, conversationId, message, selectedEmployeeId, pageContext, onEvent }) {
-  assertAIPlan(user); assertEnabled();
+  assertAIPlan(user); assertEnabled({ requireProvider: false });
   const text = String(message || "").trim().slice(0, MAX_MESSAGE);
   if (!text) throw fail("Message is required.");
   const streaming = typeof onEvent === "function";
@@ -1031,6 +1050,7 @@ async function chat({ user, conversationId, message, selectedEmployeeId, pageCon
   const outOfScope = !typedConfirm && !typedCancel && isClearlyOutOfScope(text);
   const route = typedConfirm || typedCancel || outOfScope ? null : routeQuestion(text, user.role);
   const needsModel = !typedConfirm && !typedCancel && !outOfScope && !route;
+  if (needsModel) assertEnabled();
   // Check limits before storing anything, so a refused question leaves no orphan message.
   if (needsModel) await aiUsage.assertWithinUsageLimits(user);
 
@@ -1053,7 +1073,7 @@ async function chat({ user, conversationId, message, selectedEmployeeId, pageCon
 
   if (route) {
     emit({ type: "status", text: ROUTE_STATUS[route] || "Checking records…" });
-    const { answer, insights } = await answerRoute(user, route, text, selected);
+    const { answer, insights } = await answerRoute(user, route, text, selected, conversation.id);
     const saved = await saveAssistantMessage(user, conversation.id, answer, { insights, route });
     return { conversationId: conversation.id, message: { id: saved?.id, role: "assistant", content: answer, insights }, insights, usage: null };
   }

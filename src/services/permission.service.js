@@ -41,6 +41,28 @@ const parseCoordinate = (value, label) => {
 const PERMISSION_TIMEZONE = "Asia/Kolkata";
 const getPermissionDateOnly = (date = new Date()) => getLocalDateOnly(date, PERMISSION_TIMEZONE);
 
+// Working away from the office today (work from home, client visit, travel or shoot). Same rule the break and lunch
+// checks use: the office boundary does not apply to someone punched in away from it.
+const AWAY_LABELS = { WORK_FROM_HOME: "Work from home", CLIENT_VISIT: "Client visit", TRAVEL: "Travelling", SHOOT: "On a shoot" };
+const findAwaySession = async (employeeId, now = new Date()) => {
+  const attendance = await prisma.attendance.findUnique({
+    where: { employeeId_date: { employeeId, date: getPermissionDateOnly(now) } },
+    select: { status: true, wfhNote: true, checkIn: true, checkOut: true },
+  });
+  if (!attendance?.checkIn || attendance.checkOut) return null;
+  const noted = /^(WORK_FROM_HOME|CLIENT_VISIT|TRAVEL|SHOOT):/i.exec(String(attendance.wfhNote || ""));
+  const mode = attendance.status === "WORK_FROM_HOME" ? "WORK_FROM_HOME" : noted ? noted[1].toUpperCase() : null;
+  return mode ? { mode, label: AWAY_LABELS[mode] } : null;
+};
+
+// Coordinates are optional for an away session: kept when the phone supplied them, never required.
+const optionalCoordinates = (data = {}) => {
+  const latitude = Number(data.latitude);
+  const longitude = Number(data.longitude);
+  const valid = data.latitude != null && data.longitude != null && Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
+  return valid ? { latitude, longitude } : { latitude: null, longitude: null };
+};
+
 const assertInsideOffice = async (organizationId, latitude, longitude, accuracy) => {
   const lat = parseCoordinate(latitude, "Latitude");
   const lng = Number(longitude);
@@ -196,8 +218,10 @@ const hasTimeRange = data.startTime !== undefined || data.endTime !== undefined;
     const usedHours = Number(approved._sum.hours || 0);
     const allowanceMinutes = Math.round(allowanceHours * 60);
     const usedMinutes = Math.round(usedHours * 60);
+    const awaySession = await findAwaySession(employee.id);
     return {
       requests,
+      awaySession,
       allowance: {
         cycleStart: toIsoKey(cycle.period.start),
         cycleEnd: toIsoKey(cycle.period.end),
@@ -317,7 +341,8 @@ const hasTimeRange = data.startTime !== undefined || data.endTime !== undefined;
     });
     if (active) throw httpError("Another permission session is already running", 409);
 
-    const location = await assertInsideOffice(organizationId, data.latitude, data.longitude, data.accuracy);
+    const away = await findAwaySession(employee.id);
+    const location = away ? { ...optionalCoordinates(data), branch: { name: away.label } } : await assertInsideOffice(organizationId, data.latitude, data.longitude, data.accuracy);
     return prisma.permissionRequest.update({
       where: { id: request.id },
       data: {
@@ -330,14 +355,16 @@ const hasTimeRange = data.startTime !== undefined || data.endTime !== undefined;
   }
 
   async endSession(organizationId, userId, requestId, data = {}) {
-    const { request } = await this._approvedPermissionForUser(organizationId, userId, requestId);
+    const { employee, request } = await this._approvedPermissionForUser(organizationId, userId, requestId);
     if (!request.startedAt) throw httpError("Start the approved permission before ending it", 409);
     if (request.endedAt) throw httpError("Permission time is already completed", 409);
     const now = new Date();
     await this._assertPermissionWindow(organizationId, request, now, { requireWindow: false });
     if (now.getTime() <= new Date(request.startedAt).getTime()) throw httpError("End time must be after the start time", 409);
 
-    const location = await assertInsideOffice(organizationId, data.latitude, data.longitude, data.accuracy);
+    // Ending works from wherever the employee is working today, so a session started at home can be closed at home.
+    const away = await findAwaySession(employee.id, now);
+    const location = away ? { ...optionalCoordinates(data), branch: { name: away.label } } : await assertInsideOffice(organizationId, data.latitude, data.longitude, data.accuracy);
     return prisma.permissionRequest.update({
       where: { id: request.id },
       data: {

@@ -108,7 +108,7 @@ async function updateSettings(organizationId, payload, actor = {}) {
       const key = type.startsWith("CUSTOM_") ? type : `CUSTOM_${type}`;
       if (!label || label.length > 80 || !/^CUSTOM_[A-Z0-9_]+$/.test(key) || seen.has(key)) throw Object.assign(new Error("Each custom document needs a unique valid name."), { statusCode: 400 });
       seen.add(key);
-      return { type: key, label, description: String(item?.description || "Additional employee document").trim().slice(0, 160), hasExpiry: item?.hasExpiry === true };
+      return { type: key, label, description: String(item?.description || "Additional employee document").trim().slice(0, 160), hasExpiry: item?.hasExpiry === true, kpiPoints: Math.min(100, Math.max(0, Math.round(Number(item?.kpiPoints) || 0))) };
     });
     data.hrAccess = { ...(data.hrAccess || existingAccess), CUSTOM_EMPLOYEE_DOCUMENTS: custom };
   }
