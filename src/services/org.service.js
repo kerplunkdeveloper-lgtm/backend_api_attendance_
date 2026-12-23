@@ -334,4 +334,103 @@ async function removeExitDocumentAsset(organizationId, kind) {
   return presentExitDocumentTemplates(templates);
 }
 
-module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, uploadExitDocumentAsset, getExitDocumentAsset, removeExitDocumentAsset };
+const CELEBRATION_KINDS = ["Birthday", "Work anniversary", "New joiner"];
+const CELEBRATION_STYLES = new Set(["default", "sunrise", "midnight", "royalPortrait"]);
+
+function normalizeCelebrationTemplates(value) {
+  const source = value && typeof value === "object" ? value : {};
+  return Object.fromEntries(CELEBRATION_KINDS.map((kind) => {
+    const raw = source[kind] && typeof source[kind] === "object" ? source[kind] : {};
+    const orientation = raw.orientation === "portrait" ? "portrait" : "landscape";
+    const royal = raw.styleId === "royalPortrait" && orientation === "portrait";
+    return [kind, {
+      styleId: CELEBRATION_STYLES.has(raw.styleId) && (raw.styleId !== "royalPortrait" || orientation === "portrait") ? raw.styleId : "default",
+      background: typeof raw.background === "string" && raw.background.startsWith("s3://") ? raw.background : null,
+      orientation,
+      format: royal && raw.format === "status" ? "status" : "card",
+      variant: raw.variant === "celebration" ? "celebration" : "announcement",
+    }];
+  }));
+}
+
+async function presentCelebrationTemplates(organizationId, templates) {
+  const presented = {};
+  for (const kind of CELEBRATION_KINDS) {
+    const template = templates[kind];
+    let background = null;
+    const match = String(template.background || "").match(/^s3:\/\/[^/]+\/(.+)$/);
+    if (match) {
+      try {
+        const file = await getFileContent(match[1], organizationId);
+        background = `data:${file.contentType};base64,${file.buffer.toString("base64")}`;
+      } catch (error) {
+        if (error?.$metadata?.httpStatusCode !== 404) throw error;
+      }
+    }
+    presented[kind] = { ...template, background };
+  }
+  return presented;
+}
+
+async function getCelebrationTemplates(organizationId) {
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+  const raw = org?.hrAccess?.CELEBRATION_TEMPLATES;
+  return { saved: org?.hrAccess?.CELEBRATION_TEMPLATES_SAVED === true, templates: await presentCelebrationTemplates(organizationId, normalizeCelebrationTemplates(raw)) };
+}
+
+async function updateCelebrationTemplates(organizationId, payload) {
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+  const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
+  const current = normalizeCelebrationTemplates(hrAccess.CELEBRATION_TEMPLATES);
+  const incoming = payload && typeof payload === "object" ? payload : {};
+  const removed = [];
+  const nextValues = {};
+  for (const kind of CELEBRATION_KINDS) {
+    const item = incoming[kind] && typeof incoming[kind] === "object" ? incoming[kind] : {};
+    const clearBackground = Object.prototype.hasOwnProperty.call(item, "background") && item.background === null;
+    if (clearBackground) removed.push(current[kind].background);
+    nextValues[kind] = { ...current[kind], ...item, background: clearBackground ? null : current[kind].background };
+  }
+  const next = normalizeCelebrationTemplates(nextValues);
+  await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: next, CELEBRATION_TEMPLATES_SAVED: true } } });
+  for (const reference of removed) {
+    const match = String(reference || "").match(/^s3:\/\/[^/]+\/(.+)$/);
+    if (!match) continue;
+    await deleteS3Object(match[1], organizationId).catch(() => {});
+    await removeStorageObject({ organizationId, provider: "s3", storageKey: match[1] }).catch(() => {});
+  }
+  return presentCelebrationTemplates(organizationId, next);
+}
+
+async function uploadCelebrationBackground(organizationId, kind, file) {
+  if (!CELEBRATION_KINDS.includes(kind)) throw Object.assign(new Error("Unknown celebration type."), { statusCode: 400 });
+  if (!file?.buffer || !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) throw Object.assign(new Error("Choose a valid JPG, PNG, or WEBP background."), { statusCode: 415 });
+  assertRealImage(file);
+  const contentType = file.mimetype;
+  const buffer = file.buffer;
+  if (!buffer.length || buffer.length > 2 * 1024 * 1024) throw Object.assign(new Error("Celebration backgrounds must be under 2 MB."), { statusCode: 413 });
+  await assertStorageAvailable(organizationId, buffer.length);
+  const uploaded = await uploadS3Buffer(buffer, { organizationId, folder: "branding", contentType });
+  const reference = `s3://${uploaded.bucket}/${uploaded.key}`;
+  try {
+    const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
+    const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
+    const templates = normalizeCelebrationTemplates(hrAccess.CELEBRATION_TEMPLATES);
+    const previous = templates[kind].background;
+    templates[kind].background = reference;
+    await addStorageObject({ organizationId, provider: "s3", storageKey: uploaded.key, bytes: uploaded.bytes || buffer.length, mimeType: contentType, purpose: "celebration-background" });
+    await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: templates } } });
+    if (previous && previous !== reference) {
+      const previousKey = previous.replace(/^s3:\/\/[^/]+\//, "");
+      await deleteS3Object(previousKey, organizationId).catch(() => {});
+      await removeStorageObject({ organizationId, provider: "s3", storageKey: previousKey }).catch(() => {});
+    }
+    return presentCelebrationTemplates(organizationId, templates);
+  } catch (error) {
+    await deleteS3Object(uploaded.key, organizationId).catch(() => {});
+    await removeStorageObject({ organizationId, provider: "s3", storageKey: uploaded.key }).catch(() => {});
+    throw error;
+  }
+}
+
+module.exports = { getSettings, updateSettings, uploadLogo, removeLogo, getLogoFile, getExitDocumentTemplates, updateExitDocumentTemplates, uploadExitDocumentAsset, getExitDocumentAsset, removeExitDocumentAsset, getCelebrationTemplates, updateCelebrationTemplates, uploadCelebrationBackground };

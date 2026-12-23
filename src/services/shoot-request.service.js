@@ -18,8 +18,9 @@ const resolveTravelHours = async (organizationId, location, value) => {
     where: { organizationId, isActive: true, name: { equals: location, mode: "insensitive" } },
     select: { travelHours: true },
   });
-  const configuredHours = Number(configured?.travelHours || 0);
-  const hours = configuredHours > 0 ? configuredHours : value == null || value === "" ? 0 : Number(value);
+  // A configured location (even with 0 hours) always wins; 0 means no Travel OT.
+  if (configured && configured.travelHours != null) return Math.round(Number(configured.travelHours) * 100) / 100;
+  const hours = value == null || value === "" ? 0 : Number(value);
   if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
     throw fail("Enter travel hours between 0.01 and 24. Configured travel locations use their saved travel hours.");
   }
@@ -131,9 +132,6 @@ class ShootRequestService {
     if (request.employee?.userId === reviewerUserId) throw fail("You cannot approve your own request.", 403);
     assertShootReviewer(reviewerRole);
     const travelMinutes = Math.round(Number(request.travelHours || 0) * 60);
-    if (body.status === "APPROVED" && travelMinutes <= 0) {
-      throw fail("Travel hours are required before this shoot can be approved. Ask the employee to update the pending request.", 422);
-    }
     const updated = await prisma.$transaction(async (tx) => {
       const changed = await tx.shootRequest.updateMany({
         where: { id, organizationId, status: "PENDING" },
@@ -149,7 +147,7 @@ class ShootRequestService {
           details: JSON.stringify({ shootName: request.shootName, location: request.location, travelHours: Number(request.travelHours || 0) }),
         },
       });
-      if (body.status === "APPROVED") {
+      if (body.status === "APPROVED" && travelMinutes > 0) {
         for (const participant of request.participants) {
           const employeeId = participant.employeeId;
           const reason = `Travel OT: ${request.shootName} · ${request.location}`;
