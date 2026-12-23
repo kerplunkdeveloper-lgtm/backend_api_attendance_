@@ -69,6 +69,15 @@ const DEFAULT_CLEARANCE_TEMPLATES = [
   },
 ];
 
+// Vacates the leaving employee's org chart seats. Failures are logged and self-healed by the chart's reconcile step.
+const orgChartSync = async (organizationId, employeeId, exitId, performedById) => {
+  try {
+    await require("./org-chart-lifecycle.service").onExitCompleted({ organizationId, employeeId, exitId, performedById });
+  } catch (error) {
+    console.warn("[OrgChart] exit sync failed:", error.message);
+  }
+};
+
 class OffboardingService {
   /**
    * 1. Initiate Employee Exit (Resignation or Involuntary Termination)
@@ -197,6 +206,8 @@ class OffboardingService {
       await prisma.user.update({ where: { id: employee.userId }, data: { isActive: false } });
       await prisma.refreshToken.deleteMany({ where: { userId: employee.userId } });
     }
+    // Immediate termination: the seat is vacated now (the box, role and hierarchy stay as an open position).
+    if (immediate) await orgChartSync(organizationId, employeeId, exitRecord.id, initiatedByUser?.id);
 
     if (immediate) {
       await auditService.logAction({
@@ -1169,6 +1180,9 @@ class OffboardingService {
       }
       return [settlement, closedExit];
     });
+
+    // The chart must never fail the exit: if this errors, the next chart load reconciles the same way.
+    await orgChartSync(organizationId, exit.employeeId, exitId, adminUser?.id);
 
     // 4. Deactivate User Account & Invalidate Tokens
     if (exit.employee?.userId) {

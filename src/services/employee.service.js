@@ -665,6 +665,8 @@ const updateEmployee = async (organizationId, employeeId, data, actor = {}) => {
     // Reporting manager must be a colleague in the same organization.
     const manager = await prisma.employee.findFirst({ where: { id: String(reportingManagerId), organizationId, deletedAt: null }, select: { id: true } });
     if (!manager) throw Object.assign(new Error("Reporting manager not found in this organization"), { statusCode: 400 });
+    // Same company is checked above; this also stops a manager who already reports (directly or not) to this employee.
+    await require("./org-chart-lifecycle.service").assertValidReportingManager(prisma, organizationId, employeeId, String(reportingManagerId));
   }
 
   const avatarToSet = data.avatarUrl !== undefined ? data.avatarUrl : (
@@ -729,6 +731,17 @@ const updateEmployee = async (organizationId, employeeId, data, actor = {}) => {
       },
     });
   });
+
+  // Keep the company chart in step with an approved reporting line change. Never blocks the profile update.
+  if (reportingManagerId !== undefined && (reportingManagerId || null) !== (employee.reportingManagerId || null)) {
+    try {
+      await require("./org-chart-lifecycle.service").onReportingManagerChanged({
+        organizationId, employeeId, previousManagerId: employee.reportingManagerId || null, newManagerId: reportingManagerId || null, performedById: actorUserId,
+      });
+    } catch (error) {
+      console.warn("[OrgChart] reporting manager sync failed:", error.message);
+    }
+  }
   return updatedEmployee;
 };
 

@@ -163,6 +163,7 @@ model Organization {
   branches             Branch[]
   departments          Department[]
   orgChartNodes        OrgChartNode[]
+  orgChartHistory      OrgChartHistory[]
   users                User[]
   employees            Employee[]
   shifts               Shift[]
@@ -785,6 +786,8 @@ model OrgChartNode {
   title          String
   color          String   @default("indigo")
   note           String?
+  departmentId   String?
+  actingEmployeeId String?
   sortOrder      Int      @default(0)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -795,6 +798,7 @@ model OrgChartNode {
   members      OrgChartMember[]
 
   @@index([organizationId, parentId, sortOrder])
+  @@index([organizationId, departmentId])
 }
 
 model OrgChartMember {
@@ -803,11 +807,39 @@ model OrgChartMember {
   employeeId String?
   personName String?
   sortOrder  Int     @default(0)
+  // Assignments are ended, not deleted, so the chart keeps who held each role and when.
+  assignedAt DateTime  @default(now())
+  endedAt    DateTime?
+  endReason  String?
+  source     String    @default("MANUAL")
+  label      String?
 
   node     OrgChartNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
   employee Employee?    @relation(fields: [employeeId], references: [id], onDelete: SetNull)
 
   @@index([nodeId, sortOrder])
+  @@index([employeeId])
+  @@index([employeeId, endedAt])
+}
+
+// Append-only record of every manual and automatic change to the company chart.
+model OrgChartHistory {
+  id             String   @id @default(uuid())
+  organizationId String
+  nodeId         String?
+  employeeId     String?
+  action         String
+  source         String   @default("MANUAL")
+  previousValue  Json?
+  newValue       Json?
+  reason         String?
+  performedById  String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([nodeId])
   @@index([employeeId])
 }
 
