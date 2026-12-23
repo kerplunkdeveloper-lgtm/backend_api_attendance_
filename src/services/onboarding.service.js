@@ -1088,6 +1088,13 @@ class OnboardingService {
       };
     });
 
+    // A rehire takes back the company chart seats of the earlier record, once. Never blocks joining.
+    try {
+      await require("./org-chart-lifecycle.service").onRehire({ organizationId, newEmployeeId: result.employee.id, hrNotes: result.candidate?.hrNotes || candidate.hrNotes, performedById: adminUserId });
+    } catch (error) {
+      console.warn("[OnboardingActivate] Org chart rehire sync failed:", error.message);
+    }
+
     await announcementService.createNewJoiner(
       organizationId,
       result.employee,

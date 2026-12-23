@@ -1,39 +1,22 @@
 const service = require("../services/org-chart.service");
+const lifecycle = require("../services/org-chart-lifecycle.service");
 const { sendControllerError } = require("../utils/controllerError");
 
-const list = async (req, res) => {
+const run = (fn, status = 200, message) => async (req, res) => {
   try {
-    return res.json({ success: true, data: await service.list(req.user.organizationId) });
+    const data = await fn(req);
+    return res.status(status).json({ success: true, ...(message ? { message } : {}), ...(data !== undefined ? { data } : {}) });
   } catch (error) {
     return sendControllerError(res, error);
   }
 };
 
-const create = async (req, res) => {
-  try {
-    const data = await service.create(req.user.organizationId, req.body || {});
-    return res.status(201).json({ success: true, message: "Box added to the chart", data });
-  } catch (error) {
-    return sendControllerError(res, error);
-  }
+module.exports = {
+  list: run((req) => service.list(req.user.organizationId)),
+  create: run((req) => service.create(req.user.organizationId, req.body || {}, req.user), 201, "Box added to the chart"),
+  update: run((req) => service.update(req.user.organizationId, req.params.id, req.body || {}, req.user), 200, "Chart updated"),
+  remove: run((req) => service.remove(req.user.organizationId, req.params.id, req.user), 200, "Box removed from the chart"),
+  updateMember: run((req) => service.updateMemberLabel(req.user.organizationId, req.params.memberId, req.body || {}, req.user), 200, "Title updated"),
+  history: run((req) => lifecycle.listHistory(req.user.organizationId, { nodeId: req.query.nodeId, employeeId: req.query.employeeId, limit: req.query.limit })),
+  transfer: run((req) => lifecycle.transferResponsibilities(req.user.organizationId, req.user, req.body || {}), 200, "Reporting responsibilities updated"),
 };
-
-const update = async (req, res) => {
-  try {
-    const data = await service.update(req.user.organizationId, req.params.id, req.body || {});
-    return res.json({ success: true, message: "Chart updated", data });
-  } catch (error) {
-    return sendControllerError(res, error);
-  }
-};
-
-const remove = async (req, res) => {
-  try {
-    await service.remove(req.user.organizationId, req.params.id);
-    return res.json({ success: true, message: "Box removed from the chart" });
-  } catch (error) {
-    return sendControllerError(res, error);
-  }
-};
-
-module.exports = { list, create, update, remove };
