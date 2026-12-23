@@ -84,4 +84,22 @@ module.exports = {
       return res.json({ success: true, message: `${req.params.kind} image removed`, data });
     } catch (err) { return sendControllerError(res, err); }
   },
+  async getCelebrationTemplates(req, res) {
+    try {
+      const data = await orgService.getCelebrationTemplates(req.user.organizationId);
+      return res.json({ success: true, data });
+    } catch (err) { return sendControllerError(res, err); }
+  },
+  async updateCelebrationTemplates(req, res) {
+    try {
+      const data = await orgService.updateCelebrationTemplates(req.user.organizationId, req.body);
+      return res.json({ success: true, message: "Celebration templates saved", data });
+    } catch (err) { return sendControllerError(res, err); }
+  },
+  async uploadCelebrationBackground(req, res) {
+    try {
+      const data = await orgService.uploadCelebrationBackground(req.user.organizationId, req.params.kind, req.file);
+      return res.json({ success: true, message: "Celebration background uploaded", data });
+    } catch (err) { return sendControllerError(res, err); }
+  },
 };

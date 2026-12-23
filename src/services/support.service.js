@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const prisma = require("../config/database");
 const notificationService = require("./notification.service");
+const { employeeAvatarUrl } = require("../utils/privateMediaUrls");
 
 const MANAGE_ROLES = ["SUPER_ADMIN", "DEVELOPER", "COMPANY_ADMIN", "MANAGER", "HR"];
 const SUPPORT_ROLES = ["SUPER_ADMIN", "DEVELOPER", "COMPANY_ADMIN", "MANAGER", "HR"];
@@ -37,11 +38,15 @@ const personName = (user) => {
   return employeeName || user?.email || "Workspace user";
 };
 
+const userAvatar = (user) => employeeAvatarUrl({ ...(user?.employee || {}), user: { avatarUrl: user?.avatarUrl, avatarStorageKey: user?.avatarStorageKey } });
+
 const userSelect = {
   id: true,
   email: true,
   role: true,
-  employee: { select: { firstName: true, lastName: true, employeeCode: true } },
+  avatarUrl: true,
+  avatarStorageKey: true,
+  employee: { select: { id: true, avatarUrl: true, avatarStorageKey: true, firstName: true, lastName: true, employeeCode: true, branch: { select: { id: true, name: true } } } },
 };
 
 const ticketInclude = {
@@ -61,7 +66,7 @@ function serializeMessage(message) {
     isInternal: message.isInternal,
     createdAt: message.createdAt,
     author: message.author
-      ? { id: message.author.id, name: personName(message.author), email: message.author.email, role: message.author.role }
+      ? { id: message.author.id, name: personName(message.author), email: message.author.email, role: message.author.role, avatarUrl: userAvatar(message.author) }
       : null,
   };
 }
@@ -87,10 +92,10 @@ function serializeTicket(ticket, includeInternal = false) {
     updatedAt: ticket.updatedAt,
     organization: ticket.organization ? { id: ticket.organization.id, name: ticket.organization.name } : null,
     requester: ticket.requester
-      ? { id: ticket.requester.id, name: personName(ticket.requester), email: ticket.requester.email, role: ticket.requester.role }
+      ? { id: ticket.requester.id, name: personName(ticket.requester), email: ticket.requester.email, role: ticket.requester.role, avatarUrl: userAvatar(ticket.requester), branch: ticket.requester.employee?.branch ? { id: ticket.requester.employee.branch.id, name: ticket.requester.employee.branch.name } : null }
       : null,
     assignedTo: ticket.assignedTo
-      ? { id: ticket.assignedTo.id, name: personName(ticket.assignedTo), email: ticket.assignedTo.email, role: ticket.assignedTo.role }
+      ? { id: ticket.assignedTo.id, name: personName(ticket.assignedTo), email: ticket.assignedTo.email, role: ticket.assignedTo.role, avatarUrl: userAvatar(ticket.assignedTo) }
       : null,
     messages: (ticket.messages || [])
       .filter((message) => includeInternal || !message.isInternal)
@@ -282,4 +287,20 @@ async function close(organizationId, user, id) {
   return serializeTicket(updated, canManage(user.role));
 }
 
-module.exports = { list, create, findTicket, reply, update, close, canManage };
+async function deleteMessage(organizationId, user, id, messageId) {
+  const ticket = await findTicket(organizationId, id, user, false);
+  const message = await prisma.supportMessage.findFirst({ where: { id: messageId, ticketId: ticket.id } });
+  if (!message) fail("Message not found.", 404);
+  if (message.authorId !== user.id && !canManage(user.role)) fail("You can only delete your own messages.", 403);
+  await prisma.supportMessage.delete({ where: { id: message.id } });
+  return { id: message.id, deleted: true };
+}
+
+async function clearConversation(organizationId, user, id) {
+  if (!canManage(user.role)) fail("Only support staff can clear a conversation.", 403);
+  const ticket = await findTicket(organizationId, id, user, false);
+  const result = await prisma.supportMessage.deleteMany({ where: { ticketId: ticket.id } });
+  return { deleted: result.count };
+}
+
+module.exports = { list, create, findTicket, reply, update, close, deleteMessage, clearConversation, canManage };

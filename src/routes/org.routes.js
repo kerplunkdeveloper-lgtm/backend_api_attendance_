@@ -26,6 +26,9 @@ router.get("/exit-document-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_AD
 router.put("/exit-document-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.updateExitDocumentTemplates);
 router.post("/exit-document-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), imageUploader(5).single("file"), handleUploadErrors, orgController.uploadExitDocumentAsset);
 router.delete("/exit-document-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.removeExitDocumentAsset);
+router.get("/celebration-templates", orgController.getCelebrationTemplates);
+router.put("/celebration-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), orgController.updateCelebrationTemplates);
+router.post("/celebration-assets/:kind", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"), imageUploader(2).single("file"), handleUploadErrors, orgController.uploadCelebrationBackground);
 // Offer letter templates (several per company; one is the default for new offers)
 router.get("/offer-letter-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), offerTemplateController.list);
 router.post("/offer-letter-templates", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), offerTemplateController.create);

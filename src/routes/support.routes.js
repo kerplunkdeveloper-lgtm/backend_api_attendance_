@@ -10,6 +10,8 @@ router.get("/", supportController.list);
 router.post("/", supportController.create);
 router.get("/:id", supportController.get);
 router.post("/:id/messages", supportController.reply);
+router.delete("/:id/messages/:messageId", supportController.deleteMessage);
+router.delete("/:id/messages", supportController.clearConversation);
 router.patch("/:id", manage, supportController.update);
 router.post("/:id/close", supportController.close);
 

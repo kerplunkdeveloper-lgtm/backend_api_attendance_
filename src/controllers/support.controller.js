@@ -23,4 +23,6 @@ module.exports = {
   reply: handle((req) => supportService.reply(req.user.organizationId, req.user, req.params.id, req.body), 201),
   update: handle((req) => supportService.update(req.user.organizationId, req.user, req.params.id, req.body)),
   close: handle((req) => supportService.close(req.user.organizationId, req.user, req.params.id)),
+  deleteMessage: handle((req) => supportService.deleteMessage(req.user.organizationId, req.user, req.params.id, req.params.messageId)),
+  clearConversation: handle((req) => supportService.clearConversation(req.user.organizationId, req.user, req.params.id)),
 };
