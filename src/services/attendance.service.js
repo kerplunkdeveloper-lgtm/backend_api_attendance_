@@ -2637,6 +2637,13 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     // The PUNCH_OUT branch above remains exclusive because it explicitly
     // requires an open session and excludes stored ABSENT rows.
     where.status = "ABSENT";
+  } else if (status === "HOLIDAY") {
+    // Also load no-punch ABSENT rows as candidates: a stale absence on a
+    // company holiday is normalized to HOLIDAY below.
+    where.OR = [
+      { status: "HOLIDAY" },
+      { status: "ABSENT", checkIn: null, checkOut: null },
+    ];
   } else if (status && status !== "ALL") {
     where.status = status;
   }
@@ -2654,7 +2661,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     (!status || status === "ALL" || status === "ABSENT");
   // The UI sends no `status` at all for its "All" tab, so treat undefined as "ALL".
   const showAll = !status || status === "ALL";
-  const mayAddVirtualHoliday = Boolean(from || to) && (showAll || status === "HOLIDAY" || status === "WEEK_OFF");
+  const mayAddVirtualHoliday = Boolean(from || to) && (showAll || status === "HOLIDAY" || status === "WEEK_OFF" || status === "ABSENT");
   const needsVirtualRows = mayAddVirtualAbsence || mayAddVirtualHoliday;
 
   const [records, total] = await Promise.all([
@@ -2747,6 +2754,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   // admins and employees, including historical date ranges.
   let virtualHoliday = [];
   let virtualWeekOff = [];
+  const holidayByEmployeeDate = new Map();
   const dateKey = (value) => new Date(value).toISOString().slice(0, 10);
   if (mayAddVirtualHoliday) {
     const holidayDateWhere = {};
@@ -2825,6 +2833,11 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
           return key >= start && key <= end && (!item.branchId || item.branchId === employee.branchId);
         });
         if (!holiday && !companyLeave) continue;
+        const holidayInfo = {
+          name: holiday?.name || companyLeave?.title || calendarDay.name,
+          type: holiday ? "HOLIDAY" : "COMPANY_LEAVE",
+        };
+        holidayByEmployeeDate.set(`${employee.id}:${key}`, holidayInfo);
         if (alreadyRecorded.has(`${employee.id}:${key}`)) continue;
         virtualHoliday.push({
           id: `virtual-holiday-${employee.id}-${key}`,
@@ -2832,8 +2845,8 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
           employeeId: employee.id,
           date: new Date(`${key}T00:00:00.000Z`),
           status: "HOLIDAY",
-          holidayName: holiday?.name || companyLeave?.title || calendarDay.name,
-          holidayType: holiday ? "HOLIDAY" : "COMPANY_LEAVE",
+          holidayName: holidayInfo.name,
+          holidayType: holidayInfo.type,
           checkIn: null,
           checkOut: null,
           checkInLocation: null,
@@ -2901,11 +2914,27 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     .concat(addHoliday ? virtualHoliday : [])
     .concat(addWeekOff ? virtualWeekOff : [])
     .map((row) => {
-      const holiday = virtualHoliday.find((item) => item.employeeId === row.employeeId && dateKey(item.date) === dateKey(row.date));
-      return presentAttendanceEmployeeImage(holiday && row.status !== "HOLIDAY" ? { ...row, holidayName: holiday.holidayName, holidayType: holiday.holidayType } : row);
+      const holiday = holidayByEmployeeDate.get(`${row.employeeId}:${dateKey(row.date)}`);
+      if (!holiday) return presentAttendanceEmployeeImage(row);
+
+      // A stale/missed-punch ABSENT row must not override a company holiday.
+      // Keep genuine holiday work records and their punch details intact.
+      const holidayAttendance = row.status === "ABSENT" && !row.checkIn && !row.checkOut
+        ? { ...row, status: "HOLIDAY" }
+        : row;
+      return presentAttendanceEmployeeImage({
+        ...holidayAttendance,
+        holidayName: holiday.name,
+        holidayType: holiday.type,
+      });
     });
-  combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  let paged = await withApprovedShoots(organizationId, needsVirtualRows ? combined.slice(skip, skip + take) : combined);
+  const visible = status === "ABSENT"
+    ? combined.filter((row) => row.status === "ABSENT")
+    : status === "HOLIDAY"
+      ? combined.filter((row) => row.status === "HOLIDAY")
+      : combined;
+  visible.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  let paged = await withApprovedShoots(organizationId, needsVirtualRows ? visible.slice(skip, skip + take) : visible);
   const onLeaveRows = paged.filter((row) => row.status === "ON_LEAVE");
   if (onLeaveRows.length && typeof prisma.leaveRequest?.findMany === "function") {
     const attendanceKeys = new Set(onLeaveRows.map((row) => `${row.employeeId}:${dateKey(row.date)}`));
@@ -2947,7 +2976,9 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     });
   }
   // Count only the virtual rows that were actually appended above.
-  const combinedTotal = total + (addAbsent ? virtualAbsent.length : 0) + (addHoliday ? virtualHoliday.length : 0) + (addWeekOff ? virtualWeekOff.length : 0);
+  const combinedTotal = needsVirtualRows
+    ? visible.length
+    : total + (addAbsent ? virtualAbsent.length : 0) + (addHoliday ? virtualHoliday.length : 0) + (addWeekOff ? virtualWeekOff.length : 0);
   return {
     success: true,
     page: curPage,
