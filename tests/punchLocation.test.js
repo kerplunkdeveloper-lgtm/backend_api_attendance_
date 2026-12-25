@@ -8,6 +8,7 @@ let lastFindManyArgs;
 const row = {
   id: "att-1",
   employeeId: "emp-1",
+  date: new Date("2026-10-26T00:00:00Z"),
   checkIn: new Date("2026-10-26T04:00:00Z"),
   checkOut: new Date("2026-10-26T12:00:00Z"),
   checkInLocation: "Head Office",
