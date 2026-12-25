@@ -2928,11 +2928,19 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
         holidayType: holiday.type,
       });
     });
+  // Calendar and stored rows can overlap; the stored row appears first and
+  // preserves any real punch data. Return only one attendance row per day.
+  const uniqueByEmployeeDay = new Map();
+  for (const row of combined) {
+    const key = `${row.employeeId}:${dateKey(row.date)}`;
+    if (!uniqueByEmployeeDay.has(key)) uniqueByEmployeeDay.set(key, row);
+  }
+  const uniqueRows = [...uniqueByEmployeeDay.values()];
   const visible = status === "ABSENT"
-    ? combined.filter((row) => row.status === "ABSENT")
+    ? uniqueRows.filter((row) => row.status === "ABSENT")
     : status === "HOLIDAY"
-      ? combined.filter((row) => row.status === "HOLIDAY")
-      : combined;
+      ? uniqueRows.filter((row) => row.status === "HOLIDAY")
+      : uniqueRows;
   visible.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   let paged = await withApprovedShoots(organizationId, needsVirtualRows ? visible.slice(skip, skip + take) : visible);
   const onLeaveRows = paged.filter((row) => row.status === "ON_LEAVE");
