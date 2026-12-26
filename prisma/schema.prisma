@@ -240,6 +240,7 @@ model Organization {
   aiUsageRecords       AIUsageRecord[]
   aiToolAuditLogs      AIToolAuditLog[]
   aiSettings           AIOrganizationSettings?
+  yazhiniCalls         YazhiniCall[]
   asyncJobs            AsyncJob[]
 }
 
@@ -904,6 +905,7 @@ model User {
   aiKnowledgeDocuments    AIKnowledgeDocument[] @relation("AIKnowledgeUploadedBy")
   aiToolAuditLogs         AIToolAuditLog[]
   aiUsageRecords          AIUsageRecord[]
+  yazhiniCalls            YazhiniCall[]
   asyncJobs               AsyncJob[]
 
   // Scoped to the tenant: the same person may hold an account in more than one
@@ -1011,6 +1013,33 @@ model AIToolAuditLog {
 
   @@index([organizationId, createdAt])
   @@index([userId, createdAt])
+}
+
+model YazhiniCall {
+  id                     String   @id @default(uuid())
+  organizationId         String
+  employeeId             String
+  initiatedById          String
+  purpose                String
+  status                 String   @default("QUEUED") // QUEUED | INITIATING | IN_PROGRESS | COMPLETED | FAILED | NO_ANSWER | BUSY
+  employeeConsentAckAt   DateTime
+  employeeConsentAckBy   String
+  providerConversationId String?  @unique
+  providerCallSid        String?  @unique
+  outcomeCode            String?
+  capturedReason         String?  @db.VarChar(500)
+  startedAt              DateTime?
+  endedAt                DateTime?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  initiatedBy  User         @relation(fields: [initiatedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, employeeId, createdAt])
+  @@index([organizationId, status, createdAt])
 }
 
 model AIOrganizationSettings {
@@ -1161,6 +1190,7 @@ model Employee {
   appraisals               AppraisalReview[]
   dayOffWorkRequests       DayOffWorkRequest[]
   biometricCredentials     BiometricCredential[]
+  yazhiniCalls             YazhiniCall[]
   submittedAssets          Asset[]                  @relation("AssetSubmitter")
   assetApprovals           AssetApproval[]
   companyRequestsRaised    CompanyRequest[]         @relation("CompanyRequestRequester")
@@ -1799,6 +1829,7 @@ model Announcement {
   organizationId  String
   title           String
   body            String    @db.Text
+  imageUrl        String? // Cloudinary URL or private s3:// reference
   pinned          Boolean   @default(false)
   expiresAt       DateTime?
   createdByUserId String?

@@ -1030,8 +1030,15 @@ class OffboardingService {
 
     const netPayable = Math.round((grossEarnings - totalDeductions) * 100) / 100;
 
-    // Upsert FinalSettlement Record
-    const settlement = await prisma.finalSettlement.upsert({
+    // Recalculation and disbursal both lock the exit row first, so they cannot interleave:
+    // a statement that was disbursed while these figures were being worked out is left alone.
+    const settlement = await prisma.$transaction(async (tx) => {
+      await tx.employeeExit.updateMany({ where: { id: exitId, organizationId }, data: { updatedAt: new Date() } });
+      const current = await tx.finalSettlement.findUnique({ where: { exitId }, select: { status: true } });
+      if (current?.status === "DISBURSED") {
+        throw httpError("This settlement has already been disbursed and can no longer be recalculated.", 409);
+      }
+      const saved = await tx.finalSettlement.upsert({
       where: { exitId },
       create: {
         organizationId,
@@ -1079,15 +1086,15 @@ class OffboardingService {
         totalDeductions,
         netPayable,
       },
-    });
+      });
 
-    // Advance exit status to SETTLEMENT_CALCULATED
-    if (exit.status !== "TERMINATED" && exit.status !== "SETTLED") {
-      await prisma.employeeExit.update({
-        where: { id: exitId },
+      // Advance exit status to SETTLEMENT_CALCULATED; closed, withdrawn and rejected cases keep theirs.
+      await tx.employeeExit.updateMany({
+        where: { id: exitId, organizationId, status: { notIn: ["SETTLED", "TERMINATED", "WITHDRAWN", "REJECTED"] } },
         data: { status: "SETTLEMENT_CALCULATED" },
       });
-    }
+      return saved;
+    });
 
     return settlement;
   }
@@ -1115,6 +1122,11 @@ class OffboardingService {
       error.statusCode = 409;
       throw error;
     }
+    if (["WITHDRAWN", "REJECTED"].includes(exit.status)) {
+      const error = new Error("This exit was withdrawn or rejected, so it cannot be completed.");
+      error.statusCode = 409;
+      throw error;
+    }
 
     const skipSettlement = payload?.skipSettlement === true;
 
@@ -1137,7 +1149,7 @@ class OffboardingService {
     }
 
     const loanService = require("./loan.service");
-    const { paymentReference, remarks } = payload || {};
+    const { paymentReference, remarks, expectedNetPayable } = payload || {};
     const adminName = adminUser.employee
       ? `${adminUser.employee.firstName} ${adminUser.employee.lastName || ""}`.trim()
       : adminUser.email;
@@ -1146,6 +1158,16 @@ class OffboardingService {
     const now = new Date();
     const outcome = getExitOutcome(exit.exitType);
     const [updatedSettlement, updatedExit] = await prisma.$transaction(async (tx) => {
+      // Claim the exit first: of two simultaneous confirmations only one gets past this row.
+      const claim = await tx.employeeExit.updateMany({
+        where: { id: exitId, organizationId, status: { notIn: ["SETTLED", "TERMINATED", "WITHDRAWN", "REJECTED"] } },
+        data: { status: outcome.exitStatus },
+      });
+      if (!claim.count) {
+        const error = new Error("This employee exit has already been completed.");
+        error.statusCode = 409;
+        throw error;
+      }
       const settlement = skipSettlement ? null : await tx.finalSettlement.update({
         where: { exitId },
         data: {
@@ -1153,10 +1175,19 @@ class OffboardingService {
           approvedBy: adminName,
           approvedAt: now,
           disbursedAt: now,
-          paymentReference: paymentReference ? paymentReference.trim() : `WP-FF-${Date.now().toString().slice(-6)}`,
+          // Never invent a bank reference: blank stays blank until a real one is known.
+          paymentReference: paymentReference?.trim() || null,
           remarks: remarks ? remarks.trim() : null,
         },
       });
+      // Compared inside the transaction, against the row just marked paid: the amount the approver
+      // was looking at must be the amount recorded. Throwing rolls the whole disbursal back.
+      if (settlement && expectedNetPayable !== undefined
+        && !(Math.abs(Number(expectedNetPayable) - Number(settlement.netPayable)) < 0.005)) {
+        const error = new Error("The settlement amount changed after this screen was loaded. Review it and confirm again.");
+        error.statusCode = 409;
+        throw error;
+      }
       const closedExit = await tx.employeeExit.update({
         where: { id: exitId },
         data: {

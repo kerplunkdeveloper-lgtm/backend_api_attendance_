@@ -98,6 +98,26 @@ describe("posting announcements", () => {
   });
 });
 
+describe("announcement images", () => {
+  it("reads multipart string flags", async () => {
+    const result = await announcements.create("org-1", admin, { title: "A", body: "B", pinned: "true", notify: "false" });
+    assert.equal(result.pinned, true);
+    assert.equal(result.notified, 0);
+  });
+
+  it("rejects a file that is not really an image", async () => {
+    const file = { buffer: Buffer.from("<html></html>"), mimetype: "image/png" };
+    await assert.rejects(announcements.create("org-1", admin, { title: "A", body: "B" }, file), (e) => e.statusCode === 415);
+    assert.equal(rows.length, 0);
+  });
+
+  it("never sends the private storage reference to the browser", async () => {
+    rows = [{ id: "a1", organizationId: "org-1", title: "Pic", expiresAt: null, imageUrl: "s3://bucket/organizations/org-1/uploads/x" }];
+    const [row] = await announcements.list("org-1", worker);
+    assert.equal(row.imageUrl, "/api/announcements/a1/image");
+  });
+});
+
 describe("reading announcements", () => {
   it("hides expired posts from employees but shows them to HR with a flag", async () => {
     rows = [

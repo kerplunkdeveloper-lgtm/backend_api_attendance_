@@ -1,6 +1,7 @@
 const service = require("../services/ai.service");
 const { sendControllerError, isUnexpectedServerError } = require("../utils/controllerError");
 const logger = require("../utils/logger");
+const yazhini = require("../services/yazhini.service");
 const wrap = (fn) => async (req, res) => { try { return res.json({ success: true, data: await fn(req) }); } catch (e) { return sendControllerError(res, e); } };
 const chatInput = (req) => ({ user: req.user, conversationId: req.body.conversationId, message: req.body.message, selectedEmployeeId: req.body.selectedEmployeeId, pageContext: req.body.pageContext });
 
@@ -49,4 +50,44 @@ module.exports = {
   knowledge: wrap((req) => service.knowledgeList(req.user)),
   createKnowledge: wrap((req) => service.upsertKnowledge(req.user, req.body)),
   removeKnowledge: wrap((req) => service.deleteKnowledge(req.user, req.params.id)),
+  yazhiniStatus: wrap(() => yazhini.getStatus()),
+  yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
+  yazhiniEmployees: wrap((req) => yazhini.listEligibleEmployees(req.user)),
+  yazhiniInitiate: wrap((req) => yazhini.initiateCall(req.user, req.body)),
+  async yazhiniWebhook(req, res) {
+    if (!yazhini.verifyExotelCallbackToken(req.query.token)) return res.status(401).json({ success: false, message: "Invalid provider callback token." });
+    try {
+      const contentType = String(req.headers["content-type"] || "");
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : "";
+      let event = {};
+      if (contentType.includes("application/json")) event = JSON.parse(raw);
+      else if (contentType.includes("application/x-www-form-urlencoded")) event = Object.fromEntries(new URLSearchParams(raw));
+      else if (contentType.includes("multipart/form-data")) {
+        const boundary = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+        if (!boundary) return res.status(400).json({ received: false });
+        const delimiter = boundary[1] || boundary[2];
+        for (const part of raw.split(`--${delimiter}`)) {
+          const match = part.match(/name="([^"]+)"\r?\n\r?\n([\s\S]*?)\r?\n$/);
+          if (match) event[match[1]] = match[2];
+        }
+      } else return res.status(415).json({ received: false });
+      await yazhini.processExotelStatus(event);
+      return res.status(200).json({ received: true });
+    } catch (error) {
+      logger.error("ai.yazhini_webhook_failed", { requestId: req.requestId, error });
+      return res.status(500).json({ received: false });
+    }
+  },
+  async yazhiniToolCapture(req, res) {
+    try {
+      const result = await yazhini.captureToolOutcome(req.body, req.headers["x-yazhini-tool-secret"]);
+      return res.json({ success: true, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  },
+  async yazhiniToolContext(req, res) {
+    try {
+      const result = await yazhini.getCallContext(req.body, req.headers["x-yazhini-tool-secret"]);
+      return res.json({ success: true, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  },
 };

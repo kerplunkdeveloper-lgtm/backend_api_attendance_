@@ -1,4 +1,7 @@
 const crypto = require("crypto");
+const http = require("http");
+const https = require("https");
+const { isPrivateHostname, publicLookup, stripBrackets } = require("../utils/outboundTarget");
 const prisma = require("../config/database");
 const { encryptSecret, decryptSecret } = require("../utils/totp");
 const { resolveLimits } = require("./entitlement.service");
@@ -17,21 +20,32 @@ const EVENT_NAMES = [
 
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
-/**
- * SSRF protection: reject private, loopback, link-local, CGNAT and ULA IPs.
- * Allow localhost only outside production.
- */
-function isPrivateOrLocalHost(hostname) {
-  const lower = String(hostname).toLowerCase();
-  // Loopback
-  if (lower === "localhost" || lower.startsWith("127.") || lower === "::1" || lower === "[::1]") {
-    return true;
+// Developers may post to a receiver on their own machine; nothing else private is ever allowed.
+const isLocalDevelopmentHost = (hostname) =>
+  process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "::1"].includes(stripBrackets(hostname));
+
+/** Posts without following redirects, connecting only to an address that passed the check. */
+function postToTarget(url, { headers, body }) {
+  const target = new URL(url);
+  const local = isLocalDevelopmentHost(target.hostname);
+  if (!local && (target.protocol !== "https:" || isPrivateHostname(target.hostname))) {
+    return Promise.reject(new Error("Delivery target is a private address"));
   }
-  // Private IPv4: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-  if (/^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\./.test(hostname)) return true;
-  // IPv6 link-local, private, loopback
-  if (/^(fe80:|fc|fd|::1|::|::ffff:127\.|::ffff:0:127\.)/.test(hostname)) return true;
-  return false;
+  const transport = target.protocol === "http:" ? http : https;
+  return new Promise((resolve, reject) => {
+    const request = transport.request(target, {
+      method: "POST",
+      headers: { ...headers, "content-length": Buffer.byteLength(body) },
+      signal: AbortSignal.timeout(8000),
+      agent: false,
+      ...(local ? {} : { lookup: publicLookup }),
+    }, (response) => {
+      response.resume(); // the status is all that matters; do not keep the body
+      resolve({ status: response.statusCode, ok: response.statusCode >= 200 && response.statusCode < 300 });
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
 }
 
 function validateUrl(value) {
@@ -41,11 +55,11 @@ function validateUrl(value) {
   } catch {
     throw fail("Webhook URL must be a valid HTTPS URL.");
   }
-  if (parsed.protocol !== "https:" && !(process.env.NODE_ENV !== "production" && parsed.hostname === "localhost")) {
+  const local = isLocalDevelopmentHost(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) {
     throw fail("Webhook URL must use HTTPS.");
   }
-  // SSRF check at validation time: reject obviously private/loopback addresses
-  if (process.env.NODE_ENV === "production" && isPrivateOrLocalHost(parsed.hostname)) {
+  if (!local && isPrivateHostname(parsed.hostname)) {
     throw fail("Webhook URL must not point to a private or loopback address.");
   }
   return parsed.toString();
@@ -127,17 +141,10 @@ function nextAttemptDelay(attempts) {
  * Try to deliver a single WebhookDelivery record. Returns true on success, false otherwise.
  */
 async function attemptDelivery(delivery, endpoint) {
-  // SSRF check at delivery time: after DNS lookup, reject private IPs
-  // For now, we do hostname validation; a full implementation would resolve and check IPs
-  if (process.env.NODE_ENV === "production" && isPrivateOrLocalHost(new URL(endpoint.url).hostname)) {
-    throw new Error("Delivery target is a private address");
-  }
-
   const timestamp = Math.floor(Date.now() / 1000);
   const body = JSON.stringify({ id: delivery.eventId, event: delivery.event, createdAt: new Date(delivery.createdAt).toISOString(), data: delivery.payload });
   const secret = decryptSecret(endpoint.secretCiphertext);
-  const response = await fetch(endpoint.url, {
-    method: "POST",
+  const response = await postToTarget(endpoint.url, {
     headers: {
       "content-type": "application/json",
       "user-agent": "Clocked-Webhooks/1.0",
@@ -145,7 +152,6 @@ async function attemptDelivery(delivery, endpoint) {
       "x-workpulse-signature": `t=${timestamp},v1=${signature(secret, timestamp, body)}`,
     },
     body,
-    signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return true;
@@ -293,6 +299,8 @@ module.exports = {
   dispatch,
   sendTest,
   signature,
+  validateUrl,
+  postToTarget,
   processDueDeliveries,
   listDeliveries,
   redeliver,

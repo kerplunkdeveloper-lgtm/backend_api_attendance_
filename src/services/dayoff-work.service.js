@@ -84,9 +84,23 @@ class DayOffWorkService {
     if (existing?.status === "APPROVED") throw fail("Your request is already approved. You can punch in.", 409);
 
     const data = { dayKind: dayOff.kind, reasonType: reason, note: cleanNote || null, status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null };
-    const request = existing
-      ? await prisma.dayOffWorkRequest.update({ where: { id: existing.id }, data })
-      : await prisma.dayOffWorkRequest.create({ data: { organizationId, employeeId: employee.id, date, ...data } });
+    // Reopening must not undo a decision made meanwhile, and two taps must not create two requests.
+    let request;
+    if (existing) {
+      const claim = await prisma.dayOffWorkRequest.updateMany({
+        where: { id: existing.id, organizationId, status: existing.status },
+        data,
+      });
+      if (!claim.count) throw fail("This request just changed. Refresh and try again.", 409);
+      request = await prisma.dayOffWorkRequest.findFirst({ where: { id: existing.id, organizationId } });
+    } else {
+      try {
+        request = await prisma.dayOffWorkRequest.create({ data: { organizationId, employeeId: employee.id, date, ...data } });
+      } catch (error) {
+        if (error?.code === "P2002") throw fail("Your request is already waiting for approval.", 409);
+        throw error;
+      }
+    }
 
     // Employee requests go to HR and admins; HR/admin requests remain admin-only.
     const reviewerRoles = employee.user?.role === "EMPLOYEE" ? ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"] : ["SUPER_ADMIN", "COMPANY_ADMIN"];
@@ -181,10 +195,15 @@ class DayOffWorkService {
       }
     }
 
-    const updated = await prisma.dayOffWorkRequest.update({
-      where: { id: requestId },
-      data: { status, reviewedBy: reviewerUserId, reviewNote: String(reviewNote || "").trim().slice(0, MAX_NOTE) || null, reviewedAt: new Date() },
+    // Two reviewers can both have read it as pending: only the one whose write still finds it
+    // pending decides it, so the employee never gets two contradictory answers.
+    const decision = { status, reviewedBy: reviewerUserId, reviewNote: String(reviewNote || "").trim().slice(0, MAX_NOTE) || null, reviewedAt: new Date() };
+    const claim = await prisma.dayOffWorkRequest.updateMany({
+      where: { id: requestId, organizationId, status: "PENDING" },
+      data: decision,
     });
+    if (!claim.count) throw fail("This request has just been reviewed by someone else.", 409);
+    const updated = await prisma.dayOffWorkRequest.findFirst({ where: { id: requestId, organizationId } });
 
     await notifyMany(
       organizationId,

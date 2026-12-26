@@ -74,6 +74,15 @@ describe("tenant guard", () => {
     assert.ok(!TENANT_MODELS.has("BillingEvent"), "BillingEvent has a nullable organization");
   });
 
+  it("leaves no tenant model in the schema unguarded without a stated reason", () => {
+    const schema = require("node:fs").readFileSync(require.resolve("../prisma/schema.prisma"), "utf8");
+    const reached = ["SupportMessage", "FcmToken"]; // cross-organization on purpose, see tenantGuard.js
+    const unguarded = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)]
+      .filter(([, name, body]) => /^\s*organizationId\s+String(?!\?)/m.test(body) && !TENANT_MODELS.has(name) && !reached.includes(name))
+      .map(([, name]) => name);
+    assert.deepEqual(unguarded, []);
+  });
+
   it("reads the tenant from the request store and isolates concurrent requests", async () => {
     const results = await Promise.all(
       ["org-a", "org-b"].map((org) =>

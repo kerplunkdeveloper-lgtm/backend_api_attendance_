@@ -10,6 +10,10 @@ router.get("/people", controller.people);
 router.get("/conversations", controller.conversations);
 router.get("/conversations/:id", controller.messages);
 router.delete("/conversations/:id", controller.removeConversation);
+router.get("/yazhini/status", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniStatus);
+router.get("/yazhini/calls", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniCalls);
+router.get("/yazhini/employees", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniEmployees);
+router.post("/yazhini/calls", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniInitiate);
 // Confirm-before-write: the model only prepares; these run or drop one prepared action.
 router.post("/actions/prepare", controller.prepareAction);
 router.post("/actions/confirm", controller.confirmAction);

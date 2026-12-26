@@ -55,6 +55,7 @@ const billingAdminRoutes = require("./routes/billing-admin.routes");
 const platformAdminRoutes = require("./routes/platform-admin.routes");
 const chatRoutes = require("./routes/chat.routes");
 const aiRoutes = require("./routes/ai.routes");
+const aiController = require("./controllers/ai.controller");
 const asyncJobRoutes = require("./routes/async-job.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 const integrationRoutes = require("./routes/integration.routes");
@@ -150,6 +151,8 @@ app.use(
 app.use(cookieParser());
 app.use("/api/billing/webhook", express.raw({ type: "application/json" }), billingWebhookRoutes);
 app.use("/billing/webhook", express.raw({ type: "application/json" }), billingWebhookRoutes);
+// Exotel may send URL-encoded or multipart status callbacks; retain raw bytes for strict parsing.
+app.post("/api/ai/yazhini/provider-webhook", apiRateLimiter, express.raw({ type: "*/*", limit: "1mb" }), aiController.yazhiniWebhook);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.use(rejectUnsafePayload);
@@ -176,6 +179,8 @@ app.use(
 // Email images are fetched by mail apps and their proxies: no session, cached, signed per file.
 app.use("/api/public/email-assets", emailAssetRoutes);
 app.use(apiRateLimiter);
+app.post("/api/ai/yazhini/tool-context", aiController.yazhiniToolContext);
+app.post("/api/ai/yazhini/tool-outcome", aiController.yazhiniToolCapture);
 app.use(auditLogger);
 app.use("/api/auth", authRoutes);
 app.use("/api/departments", departmentRoutes);

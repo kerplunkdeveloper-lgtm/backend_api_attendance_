@@ -1,5 +1,6 @@
 const prisma = require("../config/database");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
+const { addDays, missingDays, summarizeDays } = require("../utils/attendanceCalendar");
 const { verifyGeofence, officeOnlyRejection, hasCoordinatePair } = require("../utils/geofence");
 
 // Work modes that are, by definition, away from the office. They are exempt
@@ -2583,6 +2584,71 @@ const withApprovedShoots = async (organizationId, rows) => {
   });
 };
 
+/**
+ * With one employee selected, the log lists every date: days without a punch record are
+ * filled in as holiday, week off, approved leave or absent. Goes back at most a year.
+ */
+const employeeBlankDays = async ({ organizationId, employeeId, from, to, todayKey, listed, canSeeLocation }) => {
+  const employee = await prisma.employee.findFirst({
+    where: { id: employeeId, organizationId, deletedAt: null, status: { in: WORKING_STATUSES } },
+    select: {
+      id: true, firstName: true, lastName: true, employeeCode: true, designation: true, avatarUrl: true, avatarStorageKey: true, branchId: true, dateOfJoining: true, createdAt: true,
+      department: { select: { id: true, name: true } },
+      user: { select: { email: true, role: true, avatarUrl: true, avatarStorageKey: true } },
+      branch: { select: { id: true, name: true, radiusMeters: true, ...(canSeeLocation ? { latitude: true, longitude: true } : {}) } },
+      shift: { select: { id: true, name: true, startTime: true, endTime: true, graceMinutes: true, workingDays: true } },
+    },
+  });
+  if (!employee) return [];
+
+  const keyOf = (value) => new Date(value).toISOString().slice(0, 10);
+  const first = await prisma.attendance.findFirst({ where: { organizationId, employeeId }, orderBy: { date: "asc" }, select: { date: true } });
+  // Days before the person joined, or before they were on this system, are unknown rather than absent.
+  const onSystem = [first?.date, employee.createdAt].filter(Boolean).map(keyOf).sort()[0];
+  if (!onSystem) return [];
+  const end = to && String(to).slice(0, 10) < todayKey ? String(to).slice(0, 10) : todayKey;
+  const start = [from ? String(from).slice(0, 10) : addDays(end, -365), onSystem, employee.dateOfJoining ? keyOf(employee.dateOfJoining) : ""].sort().pop();
+  if (start > end) return [];
+
+  const startDate = new Date(`${start}T00:00:00.000Z`);
+  const endDate = new Date(`${end}T00:00:00.000Z`);
+  const branches = { OR: [{ branchId: null }, ...(employee.branchId ? [{ branchId: employee.branchId }] : [])] };
+  const [rows, holidays, closures, leaves] = await Promise.all([
+    prisma.attendance.findMany({ where: { organizationId, employeeId, date: { gte: startDate, lte: endDate } }, select: { date: true } }),
+    prisma.holiday.findMany({ where: { organizationId, isOptional: false, date: { gte: startDate, lte: endDate }, ...branches }, select: { date: true, name: true } }),
+    prisma.companyLeave.findMany({ where: { organizationId, startDate: { lte: endDate }, endDate: { gte: startDate }, ...branches }, select: { startDate: true, endDate: true, title: true } }),
+    prisma.leaveRequest.findMany({ where: { organizationId, employeeId, status: "APPROVED", startDate: { lte: endDate }, endDate: { gte: startDate } }, select: { startDate: true, endDate: true, leaveType: { select: { id: true, name: true, code: true, isPaid: true } } } }),
+  ]);
+
+  const days = missingDays({
+    start,
+    end,
+    todayKey,
+    occupied: new Set([...rows, ...listed].map((row) => keyOf(row.date))),
+    workingDays: String(employee.shift?.workingDays || "").split(",").map((day) => day.trim()).filter(Boolean).map(Number),
+    holidays: holidays.map((item) => ({ date: keyOf(item.date), name: item.name })),
+    closures: closures.map((item) => ({ from: keyOf(item.startDate), to: keyOf(item.endDate), name: item.title })),
+    leaves: leaves.map((item) => ({ from: keyOf(item.startDate), to: keyOf(item.endDate), leaveType: item.leaveType })),
+  });
+
+  const prefix = { HOLIDAY: "virtual-holiday", WEEK_OFF: "virtual-weekoff", ON_LEAVE: "virtual-leave", ABSENT: "virtual-absent" };
+  return days.map(({ key, ...day }) => ({
+    ...day,
+    id: `${prefix[day.status]}-${employee.id}-${key}`,
+    organizationId,
+    employeeId: employee.id,
+    date: new Date(`${key}T00:00:00.000Z`),
+    checkIn: null,
+    checkOut: null,
+    checkInLocation: null,
+    checkOutLocation: null,
+    employee,
+    branch: employee.branch,
+    shift: employee.shift,
+    events: [],
+  }));
+};
+
 const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, branchId, departmentId, from, to, status, page = 1, limit = 20 }) => {
   const where = { organizationId, employee: { user: workforceUserFilter } };
   const teamRoles = ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_MANAGER", "TEAM_LEADER", "MANAGER", "HR"];
@@ -2662,7 +2728,9 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
   // The UI sends no `status` at all for its "All" tab, so treat undefined as "ALL".
   const showAll = !status || status === "ALL";
   const mayAddVirtualHoliday = Boolean(from || to) && (showAll || status === "HOLIDAY" || status === "WEEK_OFF" || status === "ABSENT");
-  const needsVirtualRows = mayAddVirtualAbsence || mayAddVirtualHoliday;
+  const oneEmployee = typeof where.employeeId === "string" ? where.employeeId : null;
+  const fillBlankDays = Boolean(oneEmployee) && (showAll || ["ABSENT", "ON_LEAVE", "HOLIDAY", "WEEK_OFF"].includes(status));
+  const needsVirtualRows = mayAddVirtualAbsence || mayAddVirtualHoliday || fillBlankDays;
 
   const [records, total] = await Promise.all([
     prisma.attendance.findMany({
@@ -2928,14 +2996,27 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
         holidayType: holiday.type,
       });
     });
-  const visible = status === "ABSENT"
-    ? combined.filter((row) => row.status === "ABSENT")
+  if (fillBlankDays) {
+    const blank = await employeeBlankDays({ organizationId, employeeId: oneEmployee, from, to, todayKey, listed: combined, canSeeLocation });
+    combined.push(...blank.filter((row) => showAll || row.status === status).map(presentAttendanceEmployeeImage));
+  }
+  // The history response merges stored attendance with derived calendar rows.
+  // Keep one row per employee/day, preferring the stored row because it appears
+  // first and can contain the employee's actual punches.
+  const uniqueByEmployeeDay = new Map();
+  for (const row of combined) {
+    const key = `${row.employeeId}:${dateKey(row.date)}`;
+    if (!uniqueByEmployeeDay.has(key)) uniqueByEmployeeDay.set(key, row);
+  }
+  const uniqueRows = [...uniqueByEmployeeDay.values()];
+  let visible = status === "ABSENT"
+    ? uniqueRows.filter((row) => row.status === "ABSENT")
     : status === "HOLIDAY"
-      ? combined.filter((row) => row.status === "HOLIDAY")
-      : combined;
+      ? uniqueRows.filter((row) => row.status === "HOLIDAY")
+      : uniqueRows;
   visible.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  let paged = await withApprovedShoots(organizationId, needsVirtualRows ? visible.slice(skip, skip + take) : visible);
-  const onLeaveRows = paged.filter((row) => row.status === "ON_LEAVE");
+  // Leave types are attached before paging so the summary can tell CL from LOP.
+  const onLeaveRows = visible.filter((row) => row.status === "ON_LEAVE" && !row.leaveType);
   if (onLeaveRows.length && typeof prisma.leaveRequest?.findMany === "function") {
     const attendanceKeys = new Set(onLeaveRows.map((row) => `${row.employeeId}:${dateKey(row.date)}`));
     const employeeIds = [...new Set(onLeaveRows.map((row) => row.employeeId))];
@@ -2969,12 +3050,13 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
         }
       }
     }
-    paged = paged.map((row) => {
-      if (row.status !== "ON_LEAVE") return row;
+    visible = visible.map((row) => {
+      if (row.status !== "ON_LEAVE" || row.leaveType) return row;
       const leaveType = leaveTypeByAttendanceKey.get(`${row.employeeId}:${dateKey(row.date)}`);
       return leaveType ? { ...row, leaveType } : row;
     });
   }
+  const paged = await withApprovedShoots(organizationId, needsVirtualRows ? visible.slice(skip, skip + take) : visible);
   // Count only the virtual rows that were actually appended above.
   const combinedTotal = needsVirtualRows
     ? visible.length
@@ -2985,6 +3067,7 @@ const getAttendanceHistory = async ({ userId, organizationId, role, employeeId, 
     limit: take,
     total: combinedTotal,
     totalPages: Math.ceil(combinedTotal / take) || 1,
+    ...(oneEmployee && showAll ? { summary: summarizeDays(visible) } : {}),
     records: canSeeLocation ? paged : paged.map(withoutPunchLocation),
   };
 };

@@ -222,6 +222,14 @@ const loginWithGoogle = async (req, res) => {
     const { idToken, client } = req.body;
     const clientPlatform = client || req.headers["x-client-platform"] || null;
     const result = await authService.loginWithGoogle(idToken, clientPlatform);
+    if (result.twoFactorRequired) {
+      return res.status(200).json({
+        success: true,
+        twoFactorRequired: true,
+        message: result.message,
+        data: { twoFactorRequired: true, challengeToken: result.challengeToken, user: result.user },
+      });
+    }
     recordSuccessfulLogin(req, result, clientPlatform, "Google");
     res.cookie("refreshToken", result.refreshToken, getCookieOptions(result.user?.role));
     return res.json({

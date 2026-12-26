@@ -27,7 +27,7 @@ const pool = new Pool({
   max: Number(process.env.DB_POOL_MAX) || 15,
   idleTimeoutMillis: 60000,
   connectionTimeoutMillis: 15000,
-  query_timeout: 15000,
+  query_timeout: Number(process.env.DB_QUERY_TIMEOUT_MS) || 15000,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10000,
 });

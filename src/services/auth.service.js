@@ -646,6 +646,12 @@ const verifyTwoFactorLogin = async (challengeToken, code) => {
     include: { organization: organizationWithSubscription, employee: { include: { branch: true, shift: true, department: true } } },
   });
   if (!user?.twoFactorEnabledAt || !user.twoFactorSecret) throw new Error("Two-step verification is not enabled for this account");
+  // The account can change between the first step and this one.
+  if (user.isActive === false || user.organization?.deletedAt || user.employee?.deletedAt) {
+    const error = new Error("This account can no longer sign in. Contact your administrator.");
+    error.statusCode = 403;
+    throw error;
+  }
   const secret = decryptSecret(user.twoFactorSecret);
   let step = verifyTotp(secret, code, { afterStep: user.twoFactorLastStep });
   let backupCodes = user.twoFactorBackupCodes || [];
@@ -1208,6 +1214,16 @@ const loginWithGoogle = async (idToken, client = null) => {
     error.statusCode = 403;
     throw error;
   }
+  if (user.organization?.deletedAt) {
+    const error = new Error("This organization is no longer active.");
+    error.statusCode = 403;
+    throw error;
+  }
+  if (user.employee?.deletedAt) {
+    const error = new Error("This employee profile has been removed. Contact your administrator.");
+    error.statusCode = 403;
+    throw error;
+  }
   if (profile.sub && !user.googleSub) {
     await prisma.user.update({ where: { id: user.id }, data: { googleSub: profile.sub } });
   }
@@ -1218,6 +1234,16 @@ const loginWithGoogle = async (idToken, client = null) => {
     await prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt: user.emailVerifiedAt } });
   }
   const tokenPayload = { userId: user.id, organizationId: user.organizationId, role: user.role };
+  // A Google identity is one factor. Accounts with two-step verification get a
+  // challenge, like password and SSO sign-in, and no session yet.
+  if (user.twoFactorEnabledAt) {
+    return {
+      twoFactorRequired: true,
+      challengeToken: generateTwoFactorChallengeToken(tokenPayload),
+      user: presentAuthUser(user),
+      message: "Enter the code from your authenticator app to finish signing in.",
+    };
+  }
   const accessToken = generateAccessToken(tokenPayload);
   const refreshToken = await issueRefreshToken(user.id, tokenPayload);
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
