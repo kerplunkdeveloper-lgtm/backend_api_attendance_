@@ -7,7 +7,11 @@ if (process.env.NODE_ENV === "production" && String(process.env.TENANT_GUARD || 
 /**
  * Every model with a required `organizationId` column. BillingEvent is left out
  * because its organization is nullable (provider events can arrive before the
- * workspace is resolved) and Organization is the tenant itself.
+ * workspace is resolved) and Organization is the tenant itself. Two more are
+ * left out on purpose, because tenant requests reach another organization's
+ * rows: SupportMessage (a developer's reply carries the developer's
+ * organization) and FcmToken (push to a developer assigned to a ticket). Both
+ * are only queried by a ticket or user id that was scoped before.
  */
 const TENANT_MODELS = new Set([
   "Subscription", "AttendancePolicy", "LateComingLopRule", "ShiftOverride",
@@ -25,6 +29,11 @@ const TENANT_MODELS = new Set([
   "WebhookDelivery", "Announcement", "CompanyPolicy",
   "TravelAllowanceRequest", "TravelLocation",
   "AsyncJob",
+  "AIConversation", "AIMessage", "AIOrganizationSettings", "AIToolAuditLog", "AIUsageRecord",
+  "AssetApproval", "AssetCategory", "AssetSettings",
+  "CompanyRequest", "CompanyRequestEvent", "CompanyRequestSettings",
+  "DayOffWorkRequest", "Designation", "LeaveChangeRequest", "OrgChartHistory", "OrgChartNode",
+  "PushSubscription", "ShortHoursPolicy", "StorageObject", "SupportTicket", "YazhiniCall",
 ]);
 
 const FILTER_OPERATIONS = new Set([

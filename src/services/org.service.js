@@ -419,7 +419,7 @@ async function uploadCelebrationBackground(organizationId, kind, file) {
     const previous = templates[kind].background;
     templates[kind].background = reference;
     await addStorageObject({ organizationId, provider: "s3", storageKey: uploaded.key, bytes: uploaded.bytes || buffer.length, mimeType: contentType, purpose: "celebration-background" });
-    await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: templates } } });
+    await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: templates, CELEBRATION_TEMPLATES_SAVED: true } } });
     if (previous && previous !== reference) {
       const previousKey = previous.replace(/^s3:\/\/[^/]+\//, "");
       await deleteS3Object(previousKey, organizationId).catch(() => {});

@@ -11,8 +11,15 @@ let exitStatusWrites;
 let employeeStatusWrites;
 
 const tx = {
-  finalSettlement: { update: async ({ data }) => ({ ...exitRecord.finalSettlement, ...data }) },
-  employeeExit: { update: async ({ data }) => { exitStatusWrites.push(data.status); return { id: "exit-1", ...data }; } },
+  finalSettlement: {
+    update: async ({ data }) => ({ ...exitRecord.finalSettlement, ...data }),
+    findUnique: async () => exitRecord.finalSettlement,
+    upsert: async (args) => {
+      settlementWrites.push(args);
+      return args.create;
+    },
+  },
+  employeeExit: { updateMany: async () => ({ count: 1 }), update: async ({ data }) => { exitStatusWrites.push(data.status); return { id: "exit-1", ...data }; } },
   employee: { update: async ({ data }) => { employeeStatusWrites.push(data.status); return {}; } },
   loanAdvance: {
     findMany: async () => [{ outstanding: 4000 }],
@@ -28,12 +35,6 @@ mockPrisma({
   employeeExit: {
     findFirst: async () => exitRecord,
     update: async () => ({}),
-  },
-  finalSettlement: {
-    upsert: async (args) => {
-      settlementWrites.push(args);
-      return args.create;
-    },
   },
   loanAdvance: { findMany: async () => [] },
   user: { update: async () => ({}) },

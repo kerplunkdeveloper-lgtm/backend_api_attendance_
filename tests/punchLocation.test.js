@@ -24,12 +24,16 @@ const row = {
 mockPrisma({
   employee: { findFirst: async () => ({ id: "emp-1" }) },
   attendance: {
+    findFirst: async () => null,
     findMany: async (args) => {
-      lastFindManyArgs = args;
+      if (args.include) lastFindManyArgs = args;
       return [JSON.parse(JSON.stringify(row))];
     },
     count: async () => 1,
   },
+  holiday: { findMany: async () => [] },
+  companyLeave: { findMany: async () => [] },
+  leaveRequest: { findMany: async () => [] },
 });
 
 const attendance = require("../src/services/attendance.service");

@@ -6,6 +6,7 @@ const { Client } = require("pg");
 const REQUIRED_MIGRATIONS = [
   "20261012190000_oidc_sso",
   "20261125120000_add_joining_lifecycle",
+  "20261224120000_yazhini_calls",
 ];
 let client;
 

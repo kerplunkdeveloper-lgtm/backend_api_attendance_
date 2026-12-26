@@ -394,9 +394,17 @@ const getEmployees = async (organizationId, query = {}, actorRole = "EMPLOYEE") 
     }
   }
 
-  const [records, total] = await Promise.all([
-    prisma.employee.findMany({
-      where,
+  // Pickers only need who the person is; the full record is many times larger to send.
+  const shape = query.view === "picker"
+    ? {
+      select: {
+        id: true, firstName: true, lastName: true, employeeCode: true, status: true, personalEmail: true,
+        user: { select: { email: true } },
+        branch: { select: { id: true, name: true } },
+        department: { select: { name: true } },
+      },
+    }
+    : {
       include: {
         user: {
           select: { id: true, email: true, role: true, avatarUrl: true, avatarStorageKey: true, isActive: true },
@@ -408,6 +416,12 @@ const getEmployees = async (organizationId, query = {}, actorRole = "EMPLOYEE") 
         // Route is limited to admins and managers, so the salary column is safe here.
         salaryStructure: { select: { annualCtc: true, monthlyCtc: true } },
       },
+    };
+
+  const [records, total] = await Promise.all([
+    prisma.employee.findMany({
+      where,
+      ...shape,
       // Employee directory is code-first. Use only the SortOrder form here;
       // this project’s Prisma client does not support the newer `{ sort, nulls }`
       // orderBy form. Stable name/id tie-breakers keep pagination consistent.

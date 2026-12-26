@@ -47,6 +47,11 @@ mockPrisma({
       Object.assign(row, data);
       return row;
     },
+    updateMany: async ({ where, data }) => {
+      const rows = requests.filter((r) => r.id === where.id && (!where.status || r.status === where.status));
+      rows.forEach((row) => Object.assign(row, data));
+      return { count: rows.length };
+    },
     findMany: async () => requests,
     count: async () => requests.length,
     groupBy: async () => [{ status: "PENDING", _count: { _all: requests.filter((r) => r.status === "PENDING").length } }],
@@ -152,6 +157,16 @@ describe("working on a day off", () => {
     await service.createRequest("u-emp", "org-1", { reasonType: "SHOOT" });
     await service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER");
     await assert.rejects(() => service.reviewRequest("req-1", "org-1", "u-admin", { status: "REJECTED" }, "COMPANY_ADMIN"), (e) => e.statusCode === 409);
+
+    // Two reviewers deciding at the same moment: one wins, the other is told.
+    requests[0].status = "PENDING";
+    const results = await Promise.allSettled([
+      service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER"),
+      service.reviewRequest("req-1", "org-1", "u-admin", { status: "REJECTED" }, "COMPANY_ADMIN"),
+    ]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+    assert.equal(results.find((r) => r.status === "rejected").reason.statusCode, 409);
+    assert.equal(requests[0].status, results[0].status === "fulfilled" ? "APPROVED" : "REJECTED");
   });
 
   it("only APPROVED or REJECTED are decisions", async () => {

@@ -2,6 +2,10 @@ const prisma = require("../config/database");
 const { WORKING_STATUSES } = require("../utils/employeeStatus");
 const fcmService = require("./firebase-messaging.service");
 const { DISMISSED_AUTHOR, isGeneratedCelebration } = require("../utils/celebrationPosts");
+const { uploadBuffer, deleteImage, parseDeliveryUrl } = require("../config/cloudinary");
+const { uploadBuffer: uploadS3Buffer, getFileContent, deleteObject: deleteS3Object } = require("../config/s3");
+const { assertRealImage } = require("../middleware/upload.middleware");
+const { assertStorageAvailable, addStorageObject, removeStorageObject } = require("./storage-quota.service");
 
 const MANAGE_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
 const ADMIN_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN"];
@@ -14,6 +18,8 @@ const fail = (message, statusCode = 400) => {
   error.statusCode = statusCode;
   throw error;
 };
+
+const isTrue = (value) => value === true || value === "true";
 
 const canManage = (role) => MANAGE_ROLES.includes(role);
 
@@ -34,8 +40,12 @@ const parseExpiry = (value) => {
   return date;
 };
 
+const s3KeyOf = (reference) => String(reference || "").match(/^s3:\/\/[^/]+\/(.+)$/)?.[1] || null;
+
+// Private S3 images are served through the API, so the bucket reference never reaches the browser.
 const withState = (row, now = new Date()) => ({
   ...row,
+  imageUrl: s3KeyOf(row.imageUrl) ? `/api/announcements/${row.id}/image` : row.imageUrl || null,
   isExpired: Boolean(row.expiresAt && new Date(row.expiresAt) <= now),
 });
 
@@ -50,6 +60,50 @@ async function list(organizationId, user) {
     take: 50,
   });
   return rows.filter((row) => row.createdByUserId !== DISMISSED_AUTHOR).map((row) => withState(row, now));
+}
+
+async function storeImage(organizationId, file) {
+  assertRealImage(file);
+  await assertStorageAvailable(organizationId, file.buffer.length);
+  const useS3 = String(process.env.STORAGE_PROVIDER || "").toLowerCase() === "s3";
+  let stored;
+  try {
+    if (useS3) {
+      const result = await uploadS3Buffer(file.buffer, { organizationId, folder: "uploads", contentType: file.mimetype });
+      stored = { provider: "s3", storageKey: result.key, reference: `s3://${result.bucket}/${result.key}`, bytes: result.bytes };
+    } else {
+      const result = await uploadBuffer(file.buffer, { folder: `workpulse/${organizationId}/announcements`, resource_type: "image" });
+      stored = { provider: "cloudinary", storageKey: result.public_id, reference: result.secure_url || result.url, bytes: result.bytes };
+    }
+  } catch (cause) {
+    console.warn("[Announcement] Image upload failed:", cause.message);
+    fail("Image upload failed. Please try again.", cause.statusCode === 503 ? 503 : 502);
+  }
+  await addStorageObject({ organizationId, provider: stored.provider, storageKey: stored.storageKey, bytes: stored.bytes || file.buffer.length, mimeType: file.mimetype, purpose: "announcement" });
+  return stored.reference;
+}
+
+/** Best effort: a storage outage must not block deleting the post. */
+async function discardImage(organizationId, reference) {
+  if (!reference) return;
+  try {
+    const key = s3KeyOf(reference);
+    const storageKey = key || parseDeliveryUrl(reference)?.publicId;
+    if (!storageKey) return;
+    if (key) await deleteS3Object(key, organizationId);
+    else await deleteImage(storageKey, { resource_type: "image" });
+    await removeStorageObject({ organizationId, provider: key ? "s3" : "cloudinary", storageKey });
+  } catch (error) {
+    console.warn("[Announcement] Image cleanup failed:", error.message);
+  }
+}
+
+/** Bytes of a private image. Employees cannot open the image of an expired post. */
+async function getImage(organizationId, user, id) {
+  const row = await prisma.announcement.findFirst({ where: { id, organizationId } });
+  const key = s3KeyOf(row?.imageUrl);
+  if (!key || (!canManage(user.role) && withState(row).isExpired)) fail("Image not found.", 404);
+  return getFileContent(key, organizationId);
 }
 
 async function notifyEveryone(organizationId, authorUserId, title) {
@@ -122,23 +176,33 @@ async function createNewJoiner(organizationId, employeeOrEmployees, authorUserId
   }
 }
 
-async function create(organizationId, user, payload = {}) {
+async function create(organizationId, user, payload = {}, file = null) {
   if (!canManage(user.role)) fail("Only HR or an admin can post announcements.", 403);
   const title = cleanText("Title", payload.title, MAX_TITLE);
   const body = cleanText("Message", payload.body, MAX_BODY);
   const expiresAt = parseExpiry(payload.expiresAt);
 
-  const created = await prisma.announcement.create({
-    data: {
-      organizationId,
-      title,
-      body,
-      pinned: payload.pinned === true,
-      expiresAt: expiresAt ?? null,
-      createdByUserId: user.id,
-    },
-  });
-  const notified = payload.notify === false ? 0 : await notifyEveryone(organizationId, user.id, title);
+  const imageUrl = file ? await storeImage(organizationId, file) : null;
+
+  let created;
+  try {
+    created = await prisma.announcement.create({
+      data: {
+        organizationId,
+        title,
+        body,
+        ...(imageUrl ? { imageUrl } : {}),
+        pinned: isTrue(payload.pinned),
+        expiresAt: expiresAt ?? null,
+        createdByUserId: user.id,
+      },
+    });
+  } catch (error) {
+    await discardImage(organizationId, imageUrl);
+    throw error;
+  }
+  // Multipart form fields arrive as strings.
+  const notified = String(payload.notify) === "false" ? 0 : await notifyEveryone(organizationId, user.id, title);
   return { ...withState(created), notified };
 }
 
@@ -175,8 +239,9 @@ async function remove(organizationId, user, id) {
     await prisma.announcement.update({ where: { id }, data: { createdByUserId: DISMISSED_AUTHOR } });
   } else {
     await prisma.announcement.delete({ where: { id } });
+    await discardImage(organizationId, existing.imageUrl);
   }
   return { success: true };
 }
 
-module.exports = { list, create, update, remove, createNewJoiner, canManage };
+module.exports = { list, create, update, remove, getImage, createNewJoiner, canManage };
