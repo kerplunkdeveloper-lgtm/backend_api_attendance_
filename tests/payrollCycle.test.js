@@ -33,9 +33,9 @@ describe("weekly-off overtime hours setting", () => {
     assert.deepEqual(result, { overtimeMinutes: 90, overtimeHours: 1.5 });
   });
 
-  it("counts and pays week-off hours only after the attendance punch is closed", () => {
+  it("counts and pays week-off hours only after checkout and approval", () => {
     const period = getPayrollPeriod(2, 2027, 1, 7);
-    const ledgerFor = (checkOut, weeklyOffWorkCountsAsOvertime = false) => buildDailyPayrollLedger({
+    const ledgerFor = (checkOut, weeklyOffWorkCountsAsOvertime = false, approved = true) => buildDailyPayrollLedger({
       period,
       asOf: period.end,
       workingDays: new Set([1, 2, 3, 4, 5, 6]),
@@ -45,6 +45,7 @@ describe("weekly-off overtime hours setting", () => {
         { status: "PRESENT", checkIn: new Date("2027-02-07T09:00:00Z"), checkOut, workingMinutes: 120 },
       ]]),
       approvedOvertimeByKey: new Map(),
+      approvedDayOffWorkKeys: approved ? new Set(["2027-02-07"]) : new Set(),
       unpaidLeaveKeys: new Set(),
       companyLeaveByKey: new Map(),
       todayKey: "2027-02-07",
@@ -59,6 +60,10 @@ describe("weekly-off overtime hours setting", () => {
     const openPunch = ledgerFor(null);
     assert.equal(openPunch.weeklyOffWorkMinutes, 0);
     assert.equal(openPunch.weeklyOffWorkPay, 0);
+
+    const closedButUnapproved = ledgerFor(new Date("2027-02-07T11:00:00Z"), false, false);
+    assert.equal(closedButUnapproved.weeklyOffWorkMinutes, 0);
+    assert.equal(closedButUnapproved.weeklyOffWorkPay, 0);
 
     const closedPunch = ledgerFor(new Date("2027-02-07T11:00:00Z"));
     assert.equal(closedPunch.weeklyOffWorkMinutes, 120);

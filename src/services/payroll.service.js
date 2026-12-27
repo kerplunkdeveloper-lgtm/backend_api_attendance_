@@ -272,7 +272,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     const regularOvertimeMinutes = ((attendanceOvertimeAllowed || approvedDayOffWork) && !weekOff ? Number(attendance?.overtimeMinutes || 0) : 0) + approvedSessionMinutes;
     // Pay week-off work only after checkout closes the punch and the final
     // productive minutes (including pauses) are known.
-    const weeklyOffWorkMinutes = weekOff && attendance?.checkIn && attendance?.checkOut ? recordedWorkingMinutes : 0;
+    const weeklyOffWorkMinutes = weekOff && approvedDayOffWork && attendance?.checkIn && attendance?.checkOut ? recordedWorkingMinutes : 0;
     const overtimeMinutes = regularOvertimeMinutes + (weeklyOffWorkCountsAsOvertime ? weeklyOffWorkMinutes : 0);
     const overtimePay = round2((overtimeMinutes / 60) * Number(hourlyRate || 0) * Number(overtimeMultiplier || 1.5));
     const weeklyOffWorkPay = weeklyOffWorkCountsAsOvertime

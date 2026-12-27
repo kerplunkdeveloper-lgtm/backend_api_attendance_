@@ -40,10 +40,12 @@ const notifyMany = async (organizationId, userIds, title, message, type = "ATTEN
 
 class DayOffWorkService {
   /**
-   * An employee asks to work on a weekly off, holiday or company leave.
+   * An employee asks to work on a day off. Weekly-off requests may be marked
+   * for post-work approval so the employee can punch first and be reviewed tomorrow.
    * Older clients can omit the date to request for today. A rejected request can be reopened.
    */
-  async createRequest(userId, organizationId, { reasonType, note, date: requestedDate } = {}) {
+  async createRequest(userId, organizationId, { reasonType, note, date: requestedDate, approvalAfterWork = false } = {}) {
+    const reviewAfterWork = approvalAfterWork === true;
     const reason = String(reasonType || "").toUpperCase();
     if (!REASONS[reason]) throw fail(`Choose why you are working: ${Object.values(REASONS).join(", ")}.`);
     const cleanNote = String(note || "").trim().slice(0, MAX_NOTE);
@@ -77,13 +79,16 @@ class DayOffWorkService {
         ? "Full-day OT requests are only for a weekly off, holiday or company leave. Use Request Overtime for extra hours after a regular shift."
         : "Today is a normal working day. You can punch in directly.");
     }
+    if (reviewAfterWork && (dayOff.kind !== "WEEK_OFF" || requestedDateKey && requestedDateKey !== todayKey)) {
+      throw fail("Post-work approval is available only when punching in on today's weekly off.");
+    }
     date = date || (dayOff.date instanceof Date ? dayOff.date : new Date(`${dayOff.date || todayKey}T00:00:00.000Z`));
 
     const existing = await prisma.dayOffWorkRequest.findFirst({ where: { employeeId: employee.id, date } });
     if (existing?.status === "PENDING") throw fail("Your request is already waiting for approval.", 409);
     if (existing?.status === "APPROVED") throw fail("Your request is already approved. You can punch in.", 409);
 
-    const data = { dayKind: dayOff.kind, reasonType: reason, note: cleanNote || null, status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null };
+    const data = { dayKind: dayOff.kind, reasonType: reason, note: cleanNote || null, approvalAfterWork: reviewAfterWork, status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null };
     // Reopening must not undo a decision made meanwhile, and two taps must not create two requests.
     let request;
     if (existing) {
@@ -112,8 +117,10 @@ class DayOffWorkService {
     await notifyMany(
       organizationId,
       reviewers.map((u) => u.id),
-      reason === "SHOOT" ? "Shoot approval required" : "Day-off work approval required",
-      `${name} wants to work on ${dateLabel(date)} (${KIND_LABEL[dayOff.kind]}): ${REASONS[reason]}${cleanNote ? ` - ${cleanNote}` : ""}. Open Approvals to review it.`,
+      reviewAfterWork ? "Weekly-off hours review requested" : reason === "SHOOT" ? "Shoot approval required" : "Day-off work approval required",
+      reviewAfterWork
+        ? `${name} will punch in on ${dateLabel(date)} (${KIND_LABEL[dayOff.kind]}) and submit completed hours for review tomorrow: ${REASONS[reason]}${cleanNote ? ` - ${cleanNote}` : ""}.`
+        : `${name} wants to work on ${dateLabel(date)} (${KIND_LABEL[dayOff.kind]}): ${REASONS[reason]}${cleanNote ? ` - ${cleanNote}` : ""}. Open Approvals to review it.`,
       "APPROVAL",
     );
 
@@ -154,15 +161,28 @@ class DayOffWorkService {
       prisma.dayOffWorkRequest.groupBy({ by: ["status"], where: visible, _count: { _all: true } }),
     ]);
 
-    // A day-off approval only authorizes punching on the requested local
-    // calendar date. Once that date has ended, the reviewer must use an
-    // attendance correction workflow instead of approving a stale request.
+    // Pre-approvals expire after their day. Post-work weekly-off requests wait
+    // until the next day and until the employee has completed both punches.
     const today = await getOrgDateOnly(organizationId, new Date());
     const todayKey = dateKey(today);
     const approvalWindowClosed = (date) => dateKey(date) < todayKey;
+    const postWorkRows = records.filter((record) => record.status === "PENDING" && record.approvalAfterWork);
+    const postWorkAttendance = postWorkRows.length
+      ? await prisma.attendance.findMany({
+          where: {
+            organizationId,
+            employeeId: { in: [...new Set(postWorkRows.map((record) => record.employeeId))] },
+            date: { in: [...new Map(postWorkRows.map((record) => [dateKey(record.date), record.date])).values()] },
+          },
+          select: { employeeId: true, date: true, checkIn: true, checkOut: true, workingMinutes: true },
+        })
+      : [];
+    const completePunches = new Set(postWorkAttendance.filter((row) => row.checkIn && row.checkOut).map((row) => `${row.employeeId}:${dateKey(row.date)}`));
     const enrichedRecords = records.map((record) => ({
       ...record,
-      approvalWindowClosed: record.status === "PENDING" && approvalWindowClosed(record.date),
+      approvalWindowClosed: record.status === "PENDING" && approvalWindowClosed(record.date) && !record.approvalAfterWork,
+      approvalReady: !record.approvalAfterWork || (record.status === "PENDING" && dateKey(record.date) < todayKey && completePunches.has(`${record.employeeId}:${dateKey(record.date)}`)),
+      actualWorkedMinutes: postWorkAttendance.find((row) => row.employeeId === record.employeeId && dateKey(row.date) === dateKey(record.date))?.workingMinutes ?? null,
     }));
 
     const counts = { PENDING: 0, APPROVED: 0, REJECTED: 0 };
@@ -184,7 +204,21 @@ class DayOffWorkService {
     }
     assertCanReview(request.employee?.user?.role, reviewerRole);
 
-    if (status === "APPROVED") {
+    if (request.approvalAfterWork) {
+      const today = await getOrgDateOnly(organizationId, new Date());
+      if (dateKey(request.date) >= dateKey(today)) {
+        throw fail("Weekly-off hours can be reviewed the next day, after the workday ends.", 409, "DAY_OFF_HOURS_NOT_READY");
+      }
+      const attendance = await prisma.attendance.findUnique({
+        where: { employeeId_date: { employeeId: request.employeeId, date: request.date } },
+        select: { checkIn: true, checkOut: true },
+      });
+      if (!attendance?.checkIn || !attendance?.checkOut) {
+        throw fail("The employee must punch in and out before weekly-off hours can be reviewed.", 409, "DAY_OFF_HOURS_NOT_READY");
+      }
+    }
+
+    if (status === "APPROVED" && !request.approvalAfterWork) {
       const today = await getOrgDateOnly(organizationId, new Date());
       if (dateKey(request.date) < dateKey(today)) {
         throw fail(
@@ -209,9 +243,13 @@ class DayOffWorkService {
       organizationId,
       [request.employee?.userId],
       status === "APPROVED" ? "Day-off work approved" : "Day-off work not approved",
-      status === "APPROVED"
-        ? `You can punch in on ${dateLabel(request.date)}. All hours worked will be logged as overtime.`
-        : `Your request to work on ${dateLabel(request.date)} was not approved.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`,
+      request.approvalAfterWork
+        ? status === "APPROVED"
+          ? `Your weekly-off work hours for ${dateLabel(request.date)} were approved and added to your payroll calculation.`
+          : `Your weekly-off work hours for ${dateLabel(request.date)} were not approved.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`
+        : status === "APPROVED"
+          ? `You can punch in on ${dateLabel(request.date)}. All hours worked will be logged as overtime.`
+          : `Your request to work on ${dateLabel(request.date)} was not approved.${updated.reviewNote ? ` ${updated.reviewNote}` : ""}`,
     );
     return updated;
   }
