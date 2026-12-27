@@ -544,13 +544,21 @@ const checkIn = async ({ userId, employeeId, organizationId, latitude, longitude
   if (workMode === "SHOOT") {
     approvedShoot = await shootRequestService.getApprovedForDate(employee.id, organizationId, today);
     if (!approvedShoot) {
-      const error = new Error("An approved Shoot Request is required for this date before punching in.");
-      error.statusCode = 403;
-      error.code = "SHOOT_APPROVAL_REQUIRED";
-      throw error;
+      const weeklyOffShootRequest = await prisma.dayOffWorkRequest.findFirst({
+        where: { employeeId: employee.id, organizationId, date: today, dayKind: "WEEK_OFF", reasonType: "SHOOT", approvalAfterWork: true, status: "PENDING" },
+        select: { id: true },
+      });
+      if (!weeklyOffShootRequest) {
+        const error = new Error("An approved Shoot Request is required for this date before punching in.");
+        error.statusCode = 403;
+        error.code = "SHOOT_APPROVAL_REQUIRED";
+        throw error;
+      }
+      punchNote = String(note || "").trim() || "Weekly-off shoot";
+    } else {
+      // Shoot approval is date-based; no start/end time restriction applies.
+      punchNote = String(note || "").trim() || `${approvedShoot.shootName} @ ${approvedShoot.location}`;
     }
-    // Shoot approval is date-based; no start/end time restriction applies.
-    punchNote = String(note || "").trim() || `${approvedShoot.shootName} @ ${approvedShoot.location}`;
   }
   await assertTrustedDevice(employee, organizationId, policy, deviceId);
   void deviceService.recordDailyUse({ userId, organizationId, employee, deviceId, timestamp: checkInTime }).catch((error) => {
@@ -1978,8 +1986,9 @@ const dayOffMessage = (dayOff, at, timezone) => {
 };
 
 /**
- * Punching is closed on a weekly off, holiday or company leave unless HR or an admin approved work for
- * that date. Admins marking someone else's attendance and biometric devices are not blocked.
+ * A day off requires pre-approval, except an approved shoot or a weekly-off
+ * request explicitly submitted for next-day hours review. Admin marking and
+ * biometric punches are not blocked.
  */
 const assertDayOffWorkApproved = async ({ employee, organizationId, today, at, timezone, dayOff, actorRole, onBehalf, source, approvedShoot }) => {
   if (!dayOff) return null;
@@ -1989,7 +1998,7 @@ const assertDayOffWorkApproved = async ({ employee, organizationId, today, at, t
   // requiring a second, generic day-off-work approval blocks valid shoot punches.
   if (approvedShoot) return approvedShoot;
   const approved = await prisma.dayOffWorkRequest.findFirst({
-    where: { employeeId: employee.id, date: today, status: "APPROVED" },
+    where: { employeeId: employee.id, date: today, OR: [{ status: "APPROVED" }, { status: "PENDING", approvalAfterWork: true, dayKind: "WEEK_OFF" }] },
     select: { id: true, reasonType: true },
   });
   if (approved) return approved;
@@ -2057,7 +2066,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
     getDayOff(organizationId, employee, new Date()),
     prisma.dayOffWorkRequest.findFirst({
       where: { employeeId: employee.id, date: todayDate },
-      select: { id: true, status: true, reasonType: true, note: true, reviewNote: true, createdAt: true, reviewedAt: true },
+      select: { id: true, status: true, reasonType: true, note: true, reviewNote: true, approvalAfterWork: true, createdAt: true, reviewedAt: true },
     }),
     prisma.shootRequest.findFirst({
       where: { organizationId, date: todayDate, status: "APPROVED", participants: { some: { employeeId: employee.id } } },
@@ -2088,7 +2097,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
   const dayOff = personalLeaveDay
     ? { ...personalLeaveDay, workRequest: null }
     : dayOffBase
-    ? { kind: dayOffBase.kind, title: dayOffBase.title, reason: dayOffBase.reason, isPaid: dayOffBase.isPaid, workRequest: dayOffBase.kind === "PERSONAL_LEAVE" ? null : workRequest || null, canPunch: dayOffBase.kind !== "PERSONAL_LEAVE" && (workRequest?.status === "APPROVED" || Boolean(approvedShoot)) }
+    ? { kind: dayOffBase.kind, title: dayOffBase.title, reason: dayOffBase.reason, isPaid: dayOffBase.isPaid, workRequest: dayOffBase.kind === "PERSONAL_LEAVE" ? null : workRequest || null, canPunch: dayOffBase.kind !== "PERSONAL_LEAVE" && (workRequest?.status === "APPROVED" || Boolean(workRequest?.approvalAfterWork && workRequest?.status === "PENDING") || Boolean(approvedShoot)) }
     : null;
 
   const activeShift = attendance?.shift || (await resolveShift(employee, organizationId, now));

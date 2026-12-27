@@ -13,6 +13,7 @@ let holidayToday;
 let weeklyOff;
 let requesterRole;
 let reviewers;
+let attendanceRows;
 
 const shift = () => ({ id: "s-1", name: "General", startTime: "09:00", endTime: "18:00", graceMinutes: 10, workingDays: weeklyOff ? "1,2,3,4,5" : "0,1,2,3,4,5,6" });
 
@@ -23,6 +24,10 @@ mockPrisma({
   shift: { findFirst: async () => shift(), findUnique: async () => shift() },
   holiday: { findFirst: async () => holidayToday },
   companyLeave: { findFirst: async () => null },
+  attendance: {
+    findUnique: async ({ where }) => attendanceRows.find((row) => row.employeeId === where.employeeId_date.employeeId && row.date.toISOString() === where.employeeId_date.date.toISOString()) || null,
+    findMany: async () => attendanceRows,
+  },
   user: { findMany: async ({ where }) => reviewers.filter((u) => where.role.in.includes(u.role) && u.id !== where.id.not) },
   notification: {
     createMany: async ({ data }) => {
@@ -69,6 +74,7 @@ describe("working on a day off", () => {
     holidayToday = null;
     weeklyOff = true;
     requesterRole = "EMPLOYEE";
+    attendanceRows = [];
     reviewers = [
       { id: "u-admin", role: "COMPANY_ADMIN" },
       { id: "u-hr", role: "MANAGER" },
@@ -94,6 +100,52 @@ describe("working on a day off", () => {
     assert.equal(request.date.toISOString(), sunday.toISOString());
     assert.deepEqual(notifications.map((n) => n.userId).sort(), ["u-admin", "u-hr"]);
     assert.match(notifications[0].message, /Asha R wants to work on .*Sunday.*weekly off.*Shoot/);
+  });
+
+  it("lets a weekly-off employee request next-day hours review before punching", async () => {
+    const request = await service.createRequest("u-emp", "org-1", { reasonType: "CLIENT_VISIT", note: "Customer site", approvalAfterWork: true });
+    assert.equal(request.status, "PENDING");
+    assert.equal(request.approvalAfterWork, true);
+    assert.equal(request.dayKind, "WEEK_OFF");
+    assert.match(notifications[0].message, /submit completed hours for review tomorrow/);
+  });
+
+  it("only allows post-work review the next day after both punches are complete", async () => {
+    await service.createRequest("u-emp", "org-1", { reasonType: "TRAVEL", approvalAfterWork: true });
+    await assert.rejects(
+      () => service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER"),
+      (error) => error.code === "DAY_OFF_HOURS_NOT_READY",
+    );
+
+    mock.timers.setTime(new Date("2026-10-26T08:00:00.000Z").getTime());
+    await assert.rejects(
+      () => service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER"),
+      (error) => error.code === "DAY_OFF_HOURS_NOT_READY" && /punch in and out/.test(error.message),
+    );
+
+    attendanceRows = [{ employeeId: "emp-1", date: sunday, checkIn: new Date("2026-10-25T09:00:00Z"), checkOut: new Date("2026-10-25T15:00:00Z"), workingMinutes: 330 }];
+    const { records } = await service.getRequests("org-1", { status: "PENDING" }, "MANAGER");
+    assert.equal(records[0].approvalReady, true);
+    assert.equal(records[0].actualWorkedMinutes, 330);
+
+    const approved = await service.reviewRequest("req-1", "org-1", "u-hr", { status: "APPROVED" }, "MANAGER");
+    assert.equal(approved.status, "APPROVED");
+    assert.match(notifications.at(-1).message, /weekly-off work hours.*approved/);
+  });
+
+  it("does not allow post-work approval for a holiday or future date", async () => {
+    weeklyOff = false;
+    holidayToday = { name: "Diwali" };
+    await assert.rejects(
+      () => service.createRequest("u-emp", "org-1", { reasonType: "TRAVEL", approvalAfterWork: true }),
+      /only when punching in on today's weekly off/,
+    );
+    weeklyOff = true;
+    holidayToday = null;
+    await assert.rejects(
+      () => service.createRequest("u-emp", "org-1", { reasonType: "TRAVEL", date: "2026-11-01", approvalAfterWork: true }),
+      /only when punching in on today's weekly off/,
+    );
   });
 
   it("names a holiday as the reason the day is closed", async () => {

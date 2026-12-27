@@ -261,8 +261,8 @@ model StorageObject {
 }
 
 // ─── Working on a day off (weekly off, holiday, company leave) ───────────────
-// Punching is closed on those days. An employee who has to work anyway (a shoot, travel, client work)
-// asks for approval for that one date; HR or an admin approves it, and only then can they punch in.
+// Work on a day off can be approved before punching. Weekly-off work can also
+// be punched first and reviewed after the completed workday by HR or an admin.
 model DayOffWorkRequest {
   id                      String        @id @default(uuid())
   organizationId          String
@@ -271,6 +271,7 @@ model DayOffWorkRequest {
   dayKind                 String // WEEK_OFF | HOLIDAY | COMPANY_LEAVE
   reasonType              String // SHOOT | TRAVEL | CLIENT_VISIT | OTHER
   note                    String?
+  approvalAfterWork       Boolean       @default(false)
   status                  RequestStatus @default(PENDING)
   reviewedBy              String?
   reviewNote              String?
