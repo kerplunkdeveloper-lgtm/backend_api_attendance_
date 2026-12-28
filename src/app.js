@@ -179,6 +179,7 @@ app.use(
 // Email images are fetched by mail apps and their proxies: no session, cached, signed per file.
 app.use("/api/public/email-assets", emailAssetRoutes);
 app.use(apiRateLimiter);
+app.post("/api/ai/yazhini/session-start", aiController.yazhiniSessionStart);
 app.post("/api/ai/yazhini/tool-context", aiController.yazhiniToolContext);
 app.post("/api/ai/yazhini/tool-outcome", aiController.yazhiniToolCapture);
 app.use(auditLogger);
