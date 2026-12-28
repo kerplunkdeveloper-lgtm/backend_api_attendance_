@@ -14,6 +14,8 @@ require.cache[databasePath] = {
       findUnique: async () => ({ hrAccess: store.hrAccess, name: "Acme", address: "1 Road", logoUrl: null }),
       update: async ({ data }) => { store.hrAccess = data.hrAccess; return {}; },
     },
+    attendancePolicy: { findUnique: async () => ({ weeklyOffDays: "0" }) },
+    shift: { findFirst: async () => null },
   },
 };
 void path;
