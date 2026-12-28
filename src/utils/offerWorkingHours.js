@@ -23,9 +23,11 @@ const formatShiftTime = (value) => {
 };
 
 /** Uses the candidate's assigned shift, then the organization's weekly-off policy. */
-async function offerWorkingHours(organizationId, candidate) {
+async function offerWorkingHours(organizationId, candidate, knownPolicy = null) {
   const [policy, shift] = await Promise.all([
-    prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { weeklyOffDays: true } }),
+    knownPolicy
+      ? Promise.resolve(knownPolicy)
+      : prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { weeklyOffDays: true } }),
     candidate?.shiftId
       ? prisma.shift.findFirst({ where: { id: candidate.shiftId, organizationId }, select: { startTime: true, endTime: true, workingDays: true } })
       : Promise.resolve(null),

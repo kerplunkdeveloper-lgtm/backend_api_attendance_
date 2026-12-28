@@ -922,6 +922,7 @@ class OnboardingService {
     const specialAllowance = Math.round(salaryVal * 0.2);
     const chosenOfferTemplate = resolveOfferTemplate(candidate.organization, approvalData.templateId);
     const offerTemplate = chosenOfferTemplate.template;
+    const attendancePolicy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true, weeklyOffDays: true } });
 
     const offerLetterData = {
       organizationId,
@@ -947,9 +948,9 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
+        probationMonths: attendancePolicy?.probationMonths ?? 3,
         noticePeriodDays: 30,
-        workingHours: await offerWorkingHours(organizationId, candidate),
+        workingHours: await offerWorkingHours(organizationId, candidate, attendancePolicy),
       },
       template: offerTemplate,
       templateId: chosenOfferTemplate.id,
