@@ -26,7 +26,7 @@ const TENANT_MODELS = new Set([
   "Form16Record", "StatutoryExport", "BillingOrder", "ChatThread",
   "ChatMessage", "BiometricDevice", "BiometricCredential", "LoanAdvance", "LoanRepayment",
   "AppraisalCycle", "AppraisalReview", "OrgApiKey", "WebhookEndpoint",
-  "WebhookDelivery", "Announcement", "CompanyPolicy",
+  "WebhookDelivery", "Announcement", "AnnouncementReaction", "AnnouncementComment", "CompanyPolicy",
   "TravelAllowanceRequest", "TravelLocation",
   "AsyncJob",
   "AIConversation", "AIMessage", "AIOrganizationSettings", "AIToolAuditLog", "AIUsageRecord",

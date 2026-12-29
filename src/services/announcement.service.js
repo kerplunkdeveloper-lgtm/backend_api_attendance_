@@ -5,6 +5,7 @@ const { DISMISSED_AUTHOR, isGeneratedCelebration } = require("../utils/celebrati
 const { uploadBuffer, deleteImage, parseDeliveryUrl } = require("../config/cloudinary");
 const { uploadBuffer: uploadS3Buffer, getFileContent, deleteObject: deleteS3Object } = require("../config/s3");
 const { assertRealImage } = require("../middleware/upload.middleware");
+const social = require("./announcement-social.service");
 const { assertStorageAvailable, addStorageObject, removeStorageObject } = require("./storage-quota.service");
 
 const MANAGE_ROLES = ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "HR"];
@@ -59,7 +60,8 @@ async function list(organizationId, user) {
     orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
     take: 50,
   });
-  return rows.filter((row) => row.createdByUserId !== DISMISSED_AUTHOR).map((row) => withState(row, now));
+  const visible = rows.filter((row) => row.createdByUserId !== DISMISSED_AUTHOR).map((row) => withState(row, now));
+  return social.attach(organizationId, user, visible);
 }
 
 async function storeImage(organizationId, file) {

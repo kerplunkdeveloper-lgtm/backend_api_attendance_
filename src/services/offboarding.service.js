@@ -1313,6 +1313,44 @@ class OffboardingService {
     return result;
   }
 
+  /** Former employees who were invited back, with where each one is in joining again. */
+  async listRehires(organizationId) {
+    const candidates = await prisma.onboardingCandidate.findMany({
+      where: { organizationId, hrNotes: { contains: "[rehire:" } },
+      select: { id: true, firstName: true, lastName: true, email: true, designation: true, status: true, expectedJoinDate: true, actualJoiningDate: true, employeeId: true, hrNotes: true, createdAt: true },
+      orderBy: { createdAt: "desc" },
+    });
+    const exitIdOf = (candidate) => /\[rehire:([0-9a-f-]+)\]/i.exec(candidate.hrNotes || "")?.[1];
+    const [exits, joined] = await Promise.all([
+      prisma.employeeExit.findMany({
+        where: { organizationId, id: { in: candidates.map(exitIdOf).filter(Boolean) } },
+        select: { id: true, approvedLastWorkingDate: true, preferredLastWorkingDate: true, employee: { select: { employeeCode: true } } },
+      }),
+      prisma.employee.findMany({
+        where: { organizationId, id: { in: candidates.map((c) => c.employeeId).filter(Boolean) } },
+        select: { id: true, employeeCode: true },
+      }),
+    ]);
+    const exitById = new Map(exits.map((e) => [e.id, e]));
+    const codeById = new Map(joined.map((e) => [e.id, e.employeeCode]));
+
+    return candidates.map((c) => {
+      const exit = exitById.get(exitIdOf(c));
+      return {
+        candidateId: c.id,
+        exitId: exit?.id || null,
+        name: `${c.firstName} ${c.lastName || ""}`.trim(),
+        email: c.email,
+        designation: c.designation,
+        status: c.status,
+        previousEmployeeCode: exit?.employee?.employeeCode || null,
+        lastWorkingDate: exit?.approvedLastWorkingDate || exit?.preferredLastWorkingDate || null,
+        newEmployeeCode: codeById.get(c.employeeId) || null,
+        joiningDate: c.actualJoiningDate || c.expectedJoinDate,
+      };
+    });
+  }
+
   /**
    * 9. Generate Exit Documentation Data (Full & Final, Relieving Letter, Experience Letter, Clearance Certificate)
    */

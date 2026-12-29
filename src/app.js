@@ -153,6 +153,7 @@ app.use("/api/billing/webhook", express.raw({ type: "application/json" }), billi
 app.use("/billing/webhook", express.raw({ type: "application/json" }), billingWebhookRoutes);
 // Exotel may send URL-encoded or multipart status callbacks; retain raw bytes for strict parsing.
 app.post("/api/ai/yazhini/provider-webhook", apiRateLimiter, express.raw({ type: "*/*", limit: "1mb" }), aiController.yazhiniWebhook);
+app.set("json replacer", require("./utils/hideReleasedEmail").hideReleasedEmail);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.use(rejectUnsafePayload);

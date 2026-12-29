@@ -96,6 +96,8 @@ const clientIp = (req) => {
  */
 const auditLogger = (req, res, next) => {
   if (!MUTATING_METHODS.has(req.method)) return next();
+  // A heart on the notice board is not an administrative change.
+  if (/\/announcements\/[^/]+\/like\/?$/.test(String(req.originalUrl || "").split("?")[0])) return next();
 
   res.on("finish", () => {
     // Only successful mutations are interesting; failures are noise.
