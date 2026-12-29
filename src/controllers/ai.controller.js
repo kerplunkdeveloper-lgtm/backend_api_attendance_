@@ -52,6 +52,32 @@ module.exports = {
   createKnowledge: wrap((req) => service.upsertKnowledge(req.user, req.body)),
   removeKnowledge: wrap((req) => service.deleteKnowledge(req.user, req.params.id)),
   yazhiniStatus: wrap(() => yazhini.getStatus()),
+  async yazhiniSessionStartDiagnostic(req, res) {
+    // This fixture is intentionally detached from call lookup and state updates.
+    // Both explicit alpha opt-in and the known alpha API hostname are required.
+    let alphaHost = false;
+    try {
+      alphaHost = new URL(String(process.env.BACKEND_PUBLIC_URL || "")).hostname === "api-alpha.goclocked.com";
+    } catch { /* A missing or malformed URL keeps this endpoint closed. */ }
+    if (process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED !== "true" || !alphaHost) {
+      return res.status(404).json({ http_code: 404, response: { data: null, error_data: { message: "Not found." } } });
+    }
+
+    const authorization = String(req.headers.authorization || "");
+    const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+    if (!yazhini.verifyExotelSessionWebhookToken(token)) {
+      return res.status(401).json({ http_code: 401, response: { data: null, error_data: { message: "Invalid session webhook credentials." } } });
+    }
+
+    const shape = String(req.query?.shape || "greeting_message");
+    if (shape === "greeting_message") {
+      return res.status(200).json({ http_code: 200, response: { data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
+    if (shape === "call_action") {
+      return res.status(200).json({ http_code: 200, response: { data: { call_action: { type: "end", announcement: "This is the Exotel Session Start diagnostic." } } } });
+    }
+    return res.status(400).json({ http_code: 400, response: { data: null, error_data: { message: "Unsupported diagnostic response shape." } } });
+  },
   yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
   yazhiniEmployees: wrap((req) => yazhini.listEligibleEmployees(req.user)),
   yazhiniInitiate: wrap((req) => yazhini.initiateCall(req.user, req.body)),
