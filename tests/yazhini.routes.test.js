@@ -127,6 +127,7 @@ const post = (route, body, secret, extraHeaders = {}) => new Promise((resolve, r
 const CONTEXT = "/api/ai/yazhini/tool-context";
 const OUTCOME = "/api/ai/yazhini/tool-outcome";
 const SESSION_START = "/api/ai/yazhini/session-start";
+const SESSION_START_DIAGNOSTIC = "/api/ai/yazhini/session-start-diagnostic";
 const TOOL_ROUTES = [
   ["/api/ai/yazhini/tool-identity-status", (callId) => ({ callId })],
   ["/api/ai/yazhini/tool-data", (callId) => ({ callId, action: "attendance" })],
@@ -169,6 +170,44 @@ test("session-start route rejects requests without its server-only bearer secret
   const response = await post(SESSION_START, { external_id: "synthetic-sid" }, undefined, { authorization: "Bearer wrong" });
   assert.equal(response.status, 401);
   assert.equal(response.body.http_code, 401);
+});
+
+test("alpha diagnostic returns authenticated static Session Start response fixtures", async (t) => {
+  const previous = {
+    enabled: process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED,
+    publicUrl: process.env.BACKEND_PUBLIC_URL,
+    token: process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries({
+      YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED: previous.enabled,
+      BACKEND_PUBLIC_URL: previous.publicUrl,
+      YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN: previous.token,
+    })) value === undefined ? delete process.env[key] : process.env[key] = value;
+  });
+  process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED = "true";
+  process.env.BACKEND_PUBLIC_URL = "https://api-alpha.goclocked.com";
+  process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "synthetic-session-token";
+
+  const headers = { authorization: "Bearer synthetic-session-token" };
+  const greeting = await post(`${SESSION_START_DIAGNOSTIC}?shape=greeting_message`, {}, undefined, headers);
+  assert.equal(greeting.status, 200);
+  assert.equal(typeof greeting.body.response.data.greeting_message.text, "string");
+  assert.deepEqual(Object.keys(greeting.body.response.data), ["greeting_message"]);
+
+  const callAction = await post(`${SESSION_START_DIAGNOSTIC}?shape=call_action`, {}, undefined, headers);
+  assert.equal(callAction.status, 200);
+  assert.deepEqual(callAction.body.response.data.call_action, {
+    type: "end",
+    announcement: "This is the Exotel Session Start diagnostic.",
+  });
+
+  const denied = await post(SESSION_START_DIAGNOSTIC, {}, undefined, { authorization: "Bearer wrong" });
+  assert.equal(denied.status, 401);
+
+  process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED = "false";
+  const closed = await post(SESSION_START_DIAGNOSTIC, {}, undefined, headers);
+  assert.equal(closed.status, 404);
 });
 
 test("an unconfigured server secret rejects every request", async (t) => {
