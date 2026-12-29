@@ -331,6 +331,7 @@ const createEmployee = async (organizationId, data, actorRole = "COMPANY_ADMIN",
 
   if (userRole !== "COMPANY_ADMIN") await seedSalaryStructure(organizationId, createdEmployee.id, profile.ctc, "CreateEmployee");
 
+  await require("./org-chart-department.service").placeSafely(organizationId, [createdEmployee.id], actorUserId);
   await announcementService.createNewJoiner(organizationId, createdEmployee, actorUserId);
 
   // Dispatch welcome email with credentials
@@ -756,6 +757,9 @@ const updateEmployee = async (organizationId, employeeId, data, actor = {}) => {
       console.warn("[OrgChart] reporting manager sync failed:", error.message);
     }
   }
+  if (departmentId !== undefined && (departmentId || null) !== (employee.departmentId || null)) {
+    await require("./org-chart-department.service").moveSafely(organizationId, employeeId, actorUserId);
+  }
   return updatedEmployee;
 };
 
@@ -1118,6 +1122,7 @@ const inviteEmployee = async (organizationId, invitedByUserId, data, actorRole =
 
   if (userRole !== "COMPANY_ADMIN") await seedSalaryStructure(organizationId, employee.id, profile.ctc, "InviteEmployee");
 
+  await require("./org-chart-department.service").placeSafely(organizationId, [employee.id], invitedByUserId);
   await announcementService.createNewJoiner(organizationId, employee, invitedByUserId);
 
   // Send welcome email with credentials
@@ -1619,6 +1624,12 @@ const bulkImportEmployees = async (organizationId, employeesList, actorRole = "C
   const failed = results.filter((r) => r.status === "FAILED");
 
   if (toInsert.length) {
+    try {
+      const joined = await prisma.employee.findMany({ where: { organizationId, employeeCode: { in: toInsert.map((r) => r.employeeCode).filter(Boolean) } }, select: { id: true } });
+      await require("./org-chart-department.service").placeSafely(organizationId, joined.map((e) => e.id), actorUserId);
+    } catch (error) {
+      console.warn("[OrgChart] bulk placement failed:", error.message);
+    }
     await announcementService.createNewJoiner(organizationId, toInsert, actorUserId);
   }
 

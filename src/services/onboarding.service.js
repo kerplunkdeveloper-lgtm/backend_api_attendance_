@@ -1102,6 +1102,8 @@ class OnboardingService {
       console.warn("[OnboardingActivate] Org chart rehire sync failed:", error.message);
     }
 
+    await require("./org-chart-department.service").placeSafely(organizationId, [result.employee.id], adminUserId);
+
     await announcementService.createNewJoiner(
       organizationId,
       result.employee,

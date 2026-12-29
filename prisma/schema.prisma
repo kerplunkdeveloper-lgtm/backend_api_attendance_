@@ -1031,6 +1031,14 @@ model YazhiniCall {
   providerCallSid        String?  @unique
   outcomeCode            String?
   capturedReason         String?  @db.VarChar(500)
+  identityOtpHash        String?  @db.VarChar(64)
+  identityOtpExpiresAt   DateTime?
+  identityOtpSentAt      DateTime?
+  identityOtpSendCount   Int      @default(0)
+  identityOtpAttempts    Int      @default(0)
+  identityVerifiedAt     DateTime?
+  identityVerifiedUntil  DateTime?
+  identityOtpConsumedAt  DateTime?
   startedAt              DateTime?
   endedAt                DateTime?
   createdAt              DateTime @default(now())
@@ -1043,6 +1051,7 @@ model YazhiniCall {
   @@index([organizationId, createdAt])
   @@index([organizationId, employeeId, createdAt])
   @@index([organizationId, status, createdAt])
+  @@index([organizationId, employeeId, identityOtpSentAt])
 }
 
 model AIOrganizationSettings {
