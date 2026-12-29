@@ -1,0 +1,181 @@
+// HTTP tests for the Yazhini tool and Session Start routes through the real
+// app.js, controller and service. Everything outside the process is replaced
+// or blocked, and all data is synthetic. Dashboard tool mappings are not
+// exercised by these tests.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const net = require("node:net");
+const dns = require("node:dns");
+const http = require("node:http");
+const childProcess = require("node:child_process");
+const Module = require("node:module");
+
+// ── Isolation: must run before anything from src/ is required ─────────────────
+
+// Drop inherited configuration so no real database, Redis or provider setting
+// can reach the app.
+const KEEP_ENV = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"]);
+for (const key of Object.keys(process.env)) {
+  if (!KEEP_ENV.has(key.toUpperCase())) delete process.env[key];
+}
+const SECRET = "synthetic-tool-secret";
+process.env.NODE_ENV = "test";
+process.env.DATABASE_URL = "postgresql://synthetic:synthetic@db.invalid:5432/synthetic";
+process.env.YAZHINI_TOOL_SHARED_SECRET = SECRET;
+
+const violations = [];
+const forbid = (what) => {
+  violations.push(what);
+  throw new Error(`Isolation violation: ${what}`);
+};
+
+const isEnvFile = (file) => /^\.env(\..*)?$/i.test(path.basename(String(file?.pathname ?? file)));
+for (const [target, name] of [
+  [fs, "readFileSync"], [fs, "readFile"], [fs, "openSync"], [fs, "open"],
+  [fs, "createReadStream"], [fs.promises, "readFile"], [fs.promises, "open"],
+]) {
+  const original = target[name];
+  target[name] = function guarded(file, ...rest) {
+    if (typeof file !== "number" && isEnvFile(file)) forbid(`read of an env file (${name})`);
+    return original.call(this, file, ...rest);
+  };
+}
+
+// The only outbound connection allowed is the test client talking to this server.
+let allowedPort = null;
+const originalConnect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function guardedConnect(...args) {
+  const options = Array.isArray(args[0]) ? args[0][0] : args[0];
+  if (options?.host !== "127.0.0.1" || Number(options?.port) !== allowedPort) forbid("outbound socket");
+  return originalConnect.apply(this, args);
+};
+// Listening on and connecting to the loopback literal still calls dns.lookup.
+const originalLookup = dns.lookup;
+dns.lookup = (host, ...rest) => (host === "127.0.0.1" ? originalLookup(host, ...rest) : forbid("DNS lookup"));
+dns.promises.lookup = async () => forbid("DNS lookup");
+globalThis.fetch = async () => forbid("fetch");
+for (const name of ["spawn", "exec", "execFile", "fork", "spawnSync", "execSync", "execFileSync"]) {
+  childProcess[name] = () => forbid(`child process (${name})`);
+}
+
+// ── Stub database ────────────────────────────────────────────────────────────
+
+// These routes must deny before touching data, so any access is a violation.
+const database = new Proxy({}, {
+  get: (_, model) => {
+    if (model === "then") return undefined;
+    return new Proxy({}, {
+      get: (__, method) => () => forbid(`database access ${String(model)}.${String(method)}`),
+    });
+  },
+});
+
+const databasePath = require.resolve("../src/config/database");
+const stubbedPackages = {
+  dotenv: { config: () => ({ parsed: {} }) },
+  pg: { Pool: class { constructor() { forbid("pg pool"); } } },
+  "@prisma/adapter-pg": { PrismaPg: class { constructor() { forbid("Prisma adapter"); } } },
+  redis: { createClient: () => forbid("Redis client") },
+};
+const originalLoad = Module._load;
+Module._load = function isolatedLoad(request, parent, ...rest) {
+  if (Object.hasOwn(stubbedPackages, request)) return stubbedPackages[request];
+  if (Module._resolveFilename(request, parent) === databasePath) return database;
+  return originalLoad.call(this, request, parent, ...rest);
+};
+
+const app = require("../src/app");
+
+// ── HTTP helpers ─────────────────────────────────────────────────────────────
+
+let server;
+test.before(async () => {
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve, reject) => server.once("listening", resolve).once("error", reject));
+  allowedPort = server.address().port;
+});
+test.after(() => {
+  server.closeAllConnections();
+  server.close();
+});
+
+test.beforeEach(() => { violations.length = 0; });
+test.afterEach(() => assert.deepEqual(violations, [], "no database or outside access"));
+
+const post = (route, body, secret, extraHeaders = {}) => new Promise((resolve, reject) => {
+  const payload = JSON.stringify(body);
+  const request = http.request({
+    host: "127.0.0.1", port: allowedPort, method: "POST", path: route, agent: false,
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(payload),
+      ...(secret === undefined ? {} : { "x-yazhini-tool-secret": secret }),
+      ...extraHeaders,
+    },
+  }, (response) => {
+    let text = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk) => { text += chunk; });
+    response.on("end", () => resolve({ status: response.statusCode, body: JSON.parse(text) }));
+  });
+  request.on("error", reject);
+  request.end(payload);
+});
+
+const CONTEXT = "/api/ai/yazhini/tool-context";
+const OUTCOME = "/api/ai/yazhini/tool-outcome";
+const SESSION_START = "/api/ai/yazhini/session-start";
+const outcomeFor = (callId) => ({ callId, outcomeCode: "reason_captured", missingPunchReason: "  Synthetic transit delay  " });
+const ROUTES = [[CONTEXT, (callId) => ({ callId })], [OUTCOME, outcomeFor]];
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+test("session claims and headers cannot bypass the required mapped callId", async () => {
+  const claims = { sessionId: "synthetic-session", CallSid: "synthetic-sid", sessionBindingVerified: true };
+  const headers = { "x-yazhini-session-id": "synthetic-session", "x-exotel-call-sid": "synthetic-sid" };
+  for (const [route, body] of ROUTES) {
+    const response = await post(route, { ...body(""), ...claims }, SECRET, headers);
+    assert.equal(response.status, 400, route);
+    assert.equal(response.body.success, false);
+  }
+});
+
+test("a missing or wrong secret is rejected before any database access", async () => {
+  const attempts = [undefined, "", "wrong", "x".repeat(SECRET.length)];
+  for (const [route, body] of ROUTES) {
+    for (const secret of attempts) {
+      const response = await post(route, body("call-live"), secret);
+      assert.equal(response.status, 401, `${route} with ${JSON.stringify(secret)}`);
+      assert.equal(response.body.success, false);
+      assert.equal(response.body.message, "Invalid Yazhini tool credentials.");
+    }
+  }
+});
+
+test("session-start route rejects requests without its server-only bearer secret", async () => {
+  const response = await post(SESSION_START, { external_id: "synthetic-sid" }, undefined, { authorization: "Bearer wrong" });
+  assert.equal(response.status, 401);
+  assert.equal(response.body.http_code, 401);
+});
+
+test("an unconfigured server secret rejects every request", async (t) => {
+  delete process.env.YAZHINI_TOOL_SHARED_SECRET;
+  t.after(() => { process.env.YAZHINI_TOOL_SHARED_SECRET = SECRET; });
+  for (const [route, body] of ROUTES) {
+    for (const secret of [undefined, "", SECRET]) {
+      assert.equal((await post(route, body("call-live"), secret)).status, 401);
+    }
+  }
+});
+
+test("a missing, empty or over-long callId is rejected before any database access", async () => {
+  for (const [route, body] of ROUTES) {
+    for (const callId of [undefined, "", "c".repeat(65)]) {
+      const response = await post(route, body(callId), SECRET);
+      assert.equal(response.status, 400, `${route} with ${JSON.stringify(callId)}`);
+      assert.equal(response.body.success, false);
+    }
+  }
+});

@@ -153,6 +153,7 @@ app.use("/api/billing/webhook", express.raw({ type: "application/json" }), billi
 app.use("/billing/webhook", express.raw({ type: "application/json" }), billingWebhookRoutes);
 // Exotel may send URL-encoded or multipart status callbacks; retain raw bytes for strict parsing.
 app.post("/api/ai/yazhini/provider-webhook", apiRateLimiter, express.raw({ type: "*/*", limit: "1mb" }), aiController.yazhiniWebhook);
+app.set("json replacer", require("./utils/hideReleasedEmail").hideReleasedEmail);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.use(rejectUnsafePayload);
@@ -179,6 +180,7 @@ app.use(
 // Email images are fetched by mail apps and their proxies: no session, cached, signed per file.
 app.use("/api/public/email-assets", emailAssetRoutes);
 app.use(apiRateLimiter);
+app.post("/api/ai/yazhini/session-start", aiController.yazhiniSessionStart);
 app.post("/api/ai/yazhini/tool-context", aiController.yazhiniToolContext);
 app.post("/api/ai/yazhini/tool-outcome", aiController.yazhiniToolCapture);
 app.use(auditLogger);

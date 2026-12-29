@@ -14,6 +14,8 @@ const providerConfig = () => ({
   streamUrl: String(process.env.YAZHINI_AGENT_STREAM_URL || "").trim(),
   flowUrl: String(process.env.YAZHINI_EXOTEL_FLOW_URL || "").trim(),
   callContextBridgeVerified: String(process.env.YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED || "").toLowerCase() === "true",
+  sessionWebhookToken: String(process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN || "").trim(),
+  toolSharedSecret: String(process.env.YAZHINI_TOOL_SHARED_SECRET || "").trim(),
   callbackUrl: String(process.env.YAZHINI_EXOTEL_STATUS_CALLBACK_URL || "").trim(),
   callbackToken: String(process.env.YAZHINI_EXOTEL_CALLBACK_TOKEN || "").trim(),
   enabled: String(process.env.YAZHINI_LIVE_CALLS_ENABLED || "").toLowerCase() === "true",
@@ -29,10 +31,12 @@ function getStatus() {
   const missing = [
     ["EXOTEL_API_KEY", config.apiKey], ["EXOTEL_API_TOKEN", config.apiToken],
     ["EXOTEL_ACCOUNT_SID", config.accountSid], ["EXOTEL_CALLER_ID", config.callerId],
-    ["YAZHINI_EXOTEL_MODE", mode === "unselected" ? "" : mode],
+    ["YAZHINI_EXOTEL_MODE", mode === "voice-agent-flow" ? mode : ""],
     ...(mode === "agentstream" ? [["YAZHINI_AGENT_STREAM_URL", config.streamUrl]] : []),
     ...(mode === "voice-agent-flow" ? [["YAZHINI_EXOTEL_FLOW_URL", config.flowUrl]] : []),
     ...(mode !== "unselected" ? [["YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED", config.callContextBridgeVerified ? "true" : ""]] : []),
+    ["YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN", config.sessionWebhookToken],
+    ["YAZHINI_TOOL_SHARED_SECRET", config.toolSharedSecret],
   ].filter(([, value]) => !value).map(([name]) => name);
   const callbackMissing = [
     ["YAZHINI_EXOTEL_STATUS_CALLBACK_URL", config.callbackUrl],
@@ -45,7 +49,7 @@ function getStatus() {
     integrationMode: mode,
     configured: missing.length === 0,
     liveCallsEnabled: config.enabled,
-    canInitiate: missing.length === 0 && config.enabled,
+    canInitiate: config.enabled && missing.length === 0,
     missing,
     statusCallbacksConfigured: callbackMissing.length === 0,
     callbackMissing,
@@ -63,6 +67,30 @@ function assertHr(user) {
   }
 }
 
+// Pure data helpers for initiation and dispatch. They take values only, call
+// nothing supplied by the caller and perform no I/O.
+function buildEmployeeQuery(organizationId, employeeId) {
+  return {
+    where: { id: employeeId, organizationId, status: "ACTIVE", deletedAt: null, phone: { not: null } },
+    select: { id: true, firstName: true, lastName: true, phone: true, shift: { select: { startTime: true } } },
+  };
+}
+
+function buildCallRecord(user, employeeId, purpose, now) {
+  return {
+    organizationId: user.organizationId, employeeId, initiatedById: user.id,
+    purpose, status: "INITIATING", employeeConsentAckAt: now, employeeConsentAckBy: user.id,
+  };
+}
+
+function buildDialedCallUpdate(result, now) {
+  return {
+    status: normalizeExotelStatus(result?.Call?.Status) || "IN_PROGRESS",
+    providerCallSid: result?.Call?.Sid || undefined,
+    startedAt: result?.Call?.Status === "in-progress" ? now : undefined,
+  };
+}
+
 async function initiateCall(user, input, deps = {}) {
   assertHr(user);
   if (!PURPOSES.has(input?.purpose)) {
@@ -75,86 +103,93 @@ async function initiateCall(user, input, deps = {}) {
   if (!cfg.enabled) {
     const error = new Error("Yazhini live calls are disabled by the server operator."); error.statusCode = 503; error.code = "YAZHINI_LIVE_CALLS_DISABLED"; throw error;
   }
-  const modeMissing = cfg.mode === "voice-agent-flow" ? (!cfg.flowUrl || !cfg.callContextBridgeVerified) : cfg.mode === "agentstream" ? (!cfg.streamUrl || !cfg.callContextBridgeVerified) : true;
-  if (!cfg.apiKey || !cfg.apiToken || !cfg.accountSid || !cfg.callerId || modeMissing) {
+  const modeMissing = cfg.mode !== "voice-agent-flow" || !cfg.flowUrl || !cfg.callContextBridgeVerified;
+  if (!cfg.apiKey || !cfg.apiToken || !cfg.accountSid || !cfg.callerId || !cfg.sessionWebhookToken || !cfg.toolSharedSecret || modeMissing) {
     const error = new Error("Yazhini provider configuration is incomplete."); error.statusCode = 503; error.code = "YAZHINI_PROVIDER_NOT_CONFIGURED"; throw error;
   }
 
   const db = deps.db || prisma;
-  const employee = await db.employee.findFirst({
-    where: { id: input.employeeId, organizationId: user.organizationId, status: "ACTIVE", deletedAt: null, phone: { not: null } },
-    select: { id: true, firstName: true, lastName: true, phone: true, shift: { select: { startTime: true } } },
-  });
+  const employee = await db.employee.findFirst(buildEmployeeQuery(user.organizationId, input.employeeId));
   if (!employee) {
     const error = new Error("Employee not found in this workspace or no phone number is available."); error.statusCode = 404; throw error;
   }
   const org = await db.organization.findFirst({ where: { id: user.organizationId }, select: { name: true } });
   if (!org) { const error = new Error("Workspace not found."); error.statusCode = 404; throw error; }
 
-  const call = await db.yazhiniCall.create({ data: {
-    organizationId: user.organizationId, employeeId: employee.id, initiatedById: user.id,
-    purpose: input.purpose, status: "INITIATING", employeeConsentAckAt: new Date(), employeeConsentAckBy: user.id,
-  } });
+  const call = await db.yazhiniCall.create({ data: buildCallRecord(user, employee.id, input.purpose, new Date()) });
   try {
     const client = deps.provider || providerOverride || createExotelProvider(cfg);
     const result = await client.outboundCall({
       to: employee.phone, callId: call.id,
       customField: `yazhini:${call.id}`,
     });
-    return db.yazhiniCall.update({ where: { id: call.id }, data: {
-      status: normalizeExotelStatus(result?.Call?.Status) || "IN_PROGRESS",
-      providerCallSid: result?.Call?.Sid || undefined,
-      startedAt: result?.Call?.Status === "in-progress" ? new Date() : undefined,
-    } });
+    return db.yazhiniCall.update({ where: { id: call.id }, data: buildDialedCallUpdate(result, new Date()) });
   } catch (error) {
     await db.yazhiniCall.update({ where: { id: call.id }, data: { status: "FAILED", endedAt: new Date(), outcomeCode: "PROVIDER_ERROR" } });
     throw error;
   }
 }
 
-function createExotelProvider({ apiKey, apiToken, accountSid, region = "in", mode = "agentstream", callerId, streamUrl, flowUrl, callbackUrl, callbackToken, fetchImpl = globalThis.fetch }) {
+function buildExotelRequest({ apiKey, apiToken, accountSid, region = "in", mode = "agentstream", callerId, streamUrl, flowUrl, callbackUrl, callbackToken }, { to, callId, customField }) {
+  const host = region === "sg" || region === "com" ? "https://api.exotel.com" : "https://api.in.exotel.com";
+  const form = new URLSearchParams({ From: to, CallerId: callerId, Record: "false" });
+  if (callbackUrl && callbackToken) {
+    const callback = new URL(callbackUrl);
+    if (callback.protocol !== "https:") throw new Error("Exotel status callback URL must use HTTPS.");
+    callback.searchParams.set("token", callbackToken);
+    form.set("StatusCallback", callback.toString());
+  }
+  if (mode === "agentstream") {
+    if (!/^wss:\/\//i.test(streamUrl || "") || streamUrl.length > 600) throw new Error("Exotel AgentStream URL must be a public wss:// URL (max 600 characters).");
+    form.set("StreamUrl", streamUrl);
+    form.set("StreamType", "bidirectional");
+    if (customField || callId) form.set("CustomField", customField || `yazhini:${callId}`);
+    if (callbackUrl && callbackToken) {
+      form.append("StatusCallbackEvents[]", "answered");
+      form.append("StatusCallbackEvents[]", "terminal");
+    }
+  } else if (mode === "voice-agent-flow") {
+    const flow = new URL(flowUrl);
+    if (!["my.exotel.com", "my.in.exotel.com"].includes(flow.hostname) || !/^https?:$/.test(flow.protocol) || !/\/exoml\/start_voice\//i.test(flow.pathname)) throw new Error("Exotel Voice Agents mode requires a valid Exotel App Bazaar flow URL.");
+    form.set("Url", flow.toString());
+    // Flow-mode CustomField is only available to a Passthru applet, not the agent's tool input.
+    if (customField || callId) form.set("CustomField", customField || `yazhini:${callId}`);
+  } else {
+    throw new Error("Choose an explicit Exotel integration mode.");
+  }
+  return {
+    url: `${host}/v1/Accounts/${encodeURIComponent(accountSid)}/Calls/connect.json`,
+    method: "POST",
+    headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:${apiToken}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  };
+}
+
+function readExotelResponse(ok, payload) {
+  if (!ok || !payload?.Call?.Sid) {
+    const error = new Error("Exotel could not start the call.");
+    error.statusCode = 502;
+    error.expose = true;
+    throw error;
+  }
+  return payload;
+}
+
+function createExotelProvider(config) {
+  const fetchImpl = config.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") throw new Error("Fetch is unavailable for the Exotel provider.");
   return {
     async outboundCall({ to, callId, customField }) {
-      const host = region === "sg" || region === "com" ? "https://api.exotel.com" : "https://api.in.exotel.com";
-      const form = new URLSearchParams({ From: to, CallerId: callerId, Record: "false" });
-      if (callbackUrl && callbackToken) {
-        const callback = new URL(callbackUrl);
-        if (callback.protocol !== "https:") throw new Error("Exotel status callback URL must use HTTPS.");
-        callback.searchParams.set("token", callbackToken);
-        form.set("StatusCallback", callback.toString());
-      }
-      if (mode === "agentstream") {
-        if (!/^wss:\/\//i.test(streamUrl || "") || streamUrl.length > 600) throw new Error("Exotel AgentStream URL must be a public wss:// URL (max 600 characters).");
-        form.set("StreamUrl", streamUrl);
-        form.set("StreamType", "bidirectional");
-        if (customField || callId) form.set("CustomField", customField || `yazhini:${callId}`);
-        if (callbackUrl && callbackToken) {
-          form.append("StatusCallbackEvents[]", "answered");
-          form.append("StatusCallbackEvents[]", "terminal");
-        }
-      } else if (mode === "voice-agent-flow") {
-        const flow = new URL(flowUrl);
-        if (!["my.exotel.com", "my.in.exotel.com"].includes(flow.hostname) || !/^https?:$/.test(flow.protocol) || !/\/exoml\/start_voice\//i.test(flow.pathname)) throw new Error("Exotel Voice Agents mode requires a valid Exotel App Bazaar flow URL.");
-        form.set("Url", flow.toString());
-        // Flow-mode CustomField is only available to a Passthru applet, not the agent's tool input.
-        if (customField || callId) form.set("CustomField", customField || `yazhini:${callId}`);
-      } else {
-        throw new Error("Choose an explicit Exotel integration mode.");
-      }
-      const response = await fetchImpl(`${host}/v1/Accounts/${encodeURIComponent(accountSid)}/Calls/connect.json`, {
-        method: "POST",
-        headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:${apiToken}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-        signal: AbortSignal.timeout(15000),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.Call?.Sid) {
-        const error = new Error("Exotel could not start the call.");
-        error.statusCode = 502;
-        error.expose = true;
+      if (!config.enabled || config.mode !== "voice-agent-flow" || !config.flowUrl || !config.apiKey || !config.apiToken || !config.accountSid || !config.callerId || !config.callContextBridgeVerified || !config.sessionWebhookToken || !config.toolSharedSecret) {
+        const error = new Error("Yazhini provider configuration is incomplete.");
+        error.statusCode = 503;
+        error.code = "YAZHINI_PROVIDER_NOT_CONFIGURED";
         throw error;
       }
-      return payload;
+      const { url, ...init } = buildExotelRequest(config, { to, callId, customField });
+      const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(15000) });
+      const payload = await response.json().catch(() => ({}));
+      return readExotelResponse(response.ok, payload);
     },
   };
 }
@@ -198,6 +233,47 @@ function verifyExotelCallbackToken(presented, expected = process.env.YAZHINI_EXO
   return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function verifyExotelSessionWebhookToken(presented, expected = process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN) {
+  const a = Buffer.from(String(expected || ""));
+  const b = Buffer.from(String(presented || ""));
+  return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+async function createExotelSessionStartResponse(event, presentedToken, db = prisma) {
+  if (!verifyExotelSessionWebhookToken(presentedToken)) {
+    const error = new Error("Invalid Exotel session webhook credentials.");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  const callSid = String(event?.external_id || event?.metadata?.call_sid || "").trim();
+  if (!callSid || callSid.length > 128) {
+    return { call_action: { type: "end", announcement: "This Clocked support call is unavailable right now." } };
+  }
+
+  const call = await db.yazhiniCall.findFirst({
+    where: { providerCallSid: callSid, status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } },
+    select: { id: true },
+  });
+  if (!call) {
+    return { call_action: { type: "end", announcement: "This Clocked support call is unavailable right now." } };
+  }
+
+  const update = await db.yazhiniCall.updateMany({
+    where: { id: call.id, status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } },
+    data: {
+      status: "IN_PROGRESS",
+      startedAt: new Date(),
+      ...(event?.conversation_id ? { providerConversationId: String(event.conversation_id).slice(0, 128) } : {}),
+    },
+  });
+  if (update.count !== 1) {
+    return { call_action: { type: "end", announcement: "This Clocked support call is unavailable right now." } };
+  }
+
+  return { session_constants: { clocked_call_id: call.id } };
+}
+
 async function processExotelStatus(event, db = prisma) {
   const sid = String(event?.CallSid || event?.Sid || "");
   const status = normalizeExotelStatus(event?.Status || event?.EventType);
@@ -208,6 +284,8 @@ async function processExotelStatus(event, db = prisma) {
   return { accepted: result.count === 1 };
 }
 
+// Tool requests need the Exotel-configured shared secret and the internal call
+// ID supplied by the authenticated Session Start response above.
 async function captureToolOutcome(input, presentedSecret, db = prisma) {
   const expected = String(process.env.YAZHINI_TOOL_SHARED_SECRET || "");
   const provided = String(presentedSecret || "");
@@ -238,7 +316,7 @@ async function getCallContext(input, presentedSecret, db = prisma) {
   const callId = String(input?.callId || "");
   if (!callId || callId.length > 64) { const error = new Error("Invalid call reference."); error.statusCode = 400; throw error; }
   const call = await db.yazhiniCall.findFirst({
-    where: { id: callId, status: { in: ["INITIATING", "IN_PROGRESS"] } },
+    where: { id: callId, providerCallSid: { not: null }, status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } },
     select: { organizationId: true, employeeId: true, purpose: true, employee: { select: { firstName: true, lastName: true, shift: { select: { startTime: true } } } } },
   });
   if (!call) return { available: false };
@@ -256,4 +334,4 @@ async function getCallContext(input, presentedSecret, db = prisma) {
   return result;
 }
 
-module.exports = { PURPOSES, getStatus, initiateCall, listCalls, listEligibleEmployees, createExotelProvider, verifyExotelCallbackToken, processExotelStatus, captureToolOutcome, getCallContext, setProviderForTests, resetProviderForTests, ALLOWED_STATUSES };
+module.exports = { PURPOSES, getStatus, initiateCall, listCalls, listEligibleEmployees, createExotelProvider, verifyExotelCallbackToken, verifyExotelSessionWebhookToken, createExotelSessionStartResponse, processExotelStatus, captureToolOutcome, getCallContext, buildEmployeeQuery, buildCallRecord, buildDialedCallUpdate, buildExotelRequest, readExotelResponse, setProviderForTests, resetProviderForTests, ALLOWED_STATUSES };

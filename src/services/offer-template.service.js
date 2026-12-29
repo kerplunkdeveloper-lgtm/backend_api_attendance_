@@ -4,6 +4,7 @@ const { uploadBuffer, deleteImage } = require("../config/cloudinary");
 const { uploadBuffer: uploadS3Buffer, getFileContent, deleteObject: deleteS3Object } = require("../config/s3");
 const { assertRealImage, assertSniffedType } = require("../middleware/upload.middleware");
 const { assertStorageAvailable, addStorageObject, removeStorageObject } = require("./storage-quota.service");
+const { offerWorkingHours } = require("../utils/offerWorkingHours");
 const {
   OFFER_ASSET_FIELDS,
   MAX_TEMPLATES,
@@ -294,7 +295,7 @@ async function preview(organizationId, id, draft = {}) {
     organizationName: org?.name || "Your Company",
     companyAddress: org?.address || "Company address not configured",
     compensation: { ctcAnnual: 960000, grossMonthly: 80000, basicMonthly: 40000, hraMonthly: 24000, specialAllowanceMonthly: 16000 },
-    terms: { probationMonths: 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
+    terms: { probationMonths: 3, noticePeriodDays: 30, workingHours: await offerWorkingHours(organizationId) },
     template,
   };
   return generateOfferLetterPdf({ offer, companyName: org?.name, companyLogoUrl: org?.logoUrl });

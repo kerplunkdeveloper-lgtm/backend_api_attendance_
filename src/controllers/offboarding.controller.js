@@ -220,6 +220,18 @@ class OffboardingController {
   }
 
   /**
+   * GET /api/offboarding/rehires
+   */
+  async getRehires(req, res, next) {
+    try {
+      const data = await offboardingService.listRehires(req.user.organizationId);
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * POST /api/offboarding/:id/rehire
    */
   async rehire(req, res, next) {
@@ -336,6 +348,7 @@ controller.updateClearanceItem =
   controller.updateClearanceItem.bind(controller);
 controller.saveExitInterview = controller.saveExitInterview.bind(controller);
 controller.rehire = controller.rehire.bind(controller);
+controller.getRehires = controller.getRehires.bind(controller);
 controller.calculateFinalSettlement =
   controller.calculateFinalSettlement.bind(controller);
 controller.disburseSettlementAndTerminate =

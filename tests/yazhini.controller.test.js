@@ -1,0 +1,165 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+// Isolate callback parsing from the database and unrelated AI service.
+const aiPath = require.resolve("../src/services/ai.service");
+require.cache[aiPath] = {
+  id: aiPath,
+  filename: aiPath,
+  loaded: true,
+  exports: {},
+};
+const dbPath = require.resolve("../src/config/database");
+require.cache[dbPath] = {
+  id: dbPath,
+  filename: dbPath,
+  loaded: true,
+  exports: {},
+};
+const controller = require("../src/controllers/ai.controller");
+delete require.cache[dbPath];
+delete require.cache[aiPath];
+
+const yazhini = require("../src/services/yazhini.service");
+delete require.cache[require.resolve("../src/services/yazhini.service")];
+delete require.cache[require.resolve("../src/controllers/ai.controller")];
+
+const response = () => ({
+  statusCode: 200,
+  status(code) {
+    this.statusCode = code;
+    return this;
+  },
+  json(body) {
+    this.body = body;
+    return this;
+  },
+});
+
+test("webhook decodes synthetic callback bodies", async (t) => {
+  t.mock.method(
+    yazhini,
+    "verifyExotelCallbackToken",
+    (token) => token === "synthetic-token",
+  );
+  const events = [];
+  t.mock.method(yazhini, "processExotelStatus", async (event) => {
+    events.push(event);
+  });
+  const cases = [
+    ["application/json", '{"CallSid":"synthetic-sid","Status":"completed"}'],
+    [
+      "application/x-www-form-urlencoded",
+      "CallSid=synthetic-sid&Status=completed",
+    ],
+    [
+      "multipart/form-data; boundary=b",
+      '--b\r\nContent-Disposition: form-data; name="CallSid"\r\n\r\nsynthetic-sid\r\n--b\r\nContent-Disposition: form-data; name="Status"\r\n\r\ncompleted\r\n--b--\r\n',
+    ],
+  ];
+  for (const [type, body] of cases) {
+    const res = response();
+    await controller.yazhiniWebhook(
+      {
+        query: { token: "synthetic-token" },
+        headers: { "content-type": type },
+        body: Buffer.from(body),
+      },
+      res,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { received: true });
+  }
+  assert.deepEqual(
+    events,
+    Array(3).fill({ CallSid: "synthetic-sid", Status: "completed" }),
+  );
+  const denied = response();
+  await controller.yazhiniWebhook(
+    { query: { token: "bad" }, headers: {}, body: Buffer.from("{}") },
+    denied,
+  );
+  assert.equal(denied.statusCode, 401);
+  const unsupported = response();
+  await controller.yazhiniWebhook(
+    {
+      query: { token: "synthetic-token" },
+      headers: { "content-type": "text/plain" },
+      body: Buffer.from(""),
+    },
+    unsupported,
+  );
+  assert.equal(unsupported.statusCode, 415);
+  assert.equal(events.length, 3);
+});
+test("tool controllers forward synthetic inputs and return results", async (t) => {
+  const input = { callId: "synthetic-call" };
+  const secret = "synthetic-secret";
+  const received = [];
+  t.mock.method(yazhini, "getCallContext", async (...args) => {
+    received.push(["context", ...args]);
+    return { purpose: "MISSING_PUNCH" };
+  });
+  t.mock.method(yazhini, "captureToolOutcome", async (...args) => {
+    received.push(["capture", ...args]);
+    return { accepted: true };
+  });
+  const req = { body: input, headers: { "x-yazhini-tool-secret": secret } };
+  const context = response();
+  await controller.yazhiniToolContext(req, context);
+  const capture = response();
+  await controller.yazhiniToolCapture(req, capture);
+  assert.deepEqual(received, [
+    ["context", input, secret],
+    ["capture", input, secret],
+  ]);
+  assert.deepEqual(context.body, {
+    success: true,
+    data: { purpose: "MISSING_PUNCH" },
+  });
+  assert.deepEqual(capture.body, { success: true, data: { accepted: true } });
+});
+
+test("tool controller maps a synthetic service denial", async (t) => {
+  let seen = "not-called";
+  t.mock.method(yazhini, "getCallContext", async (body, secret) => {
+    seen = secret;
+    throw Object.assign(new Error("denied"), {
+      statusCode: 401,
+      code: "DENIED",
+    });
+  });
+  const res = response();
+  await controller.yazhiniToolContext(
+    { body: { callId: "synthetic-call" }, headers: {} },
+    res,
+  );
+  assert.equal(seen, undefined);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.success, false);
+  assert.equal(res.body.code, "DENIED");
+});
+
+test("session-start controller forwards the bearer token and returns Exotel session constants", async (t) => {
+  const event = { external_id: "CA-synthetic" };
+  const received = [];
+  t.mock.method(yazhini, "createExotelSessionStartResponse", async (...args) => {
+    received.push(args);
+    return { session_constants: { clocked_call_id: "call-synthetic" } };
+  });
+  const res = response();
+  await controller.yazhiniSessionStart({ body: event, headers: { authorization: "Bearer session-secret" } }, res);
+  assert.deepEqual(received, [[event, "session-secret"]]);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { http_code: 200, response: { data: { session_constants: { clocked_call_id: "call-synthetic" } } } });
+});
+
+test("session-start controller returns the documented error envelope for a bad token", async (t) => {
+  t.mock.method(yazhini, "createExotelSessionStartResponse", async () => {
+    throw Object.assign(new Error("bad token"), { statusCode: 401 });
+  });
+  const res = response();
+  await controller.yazhiniSessionStart({ body: {}, headers: { authorization: "Bearer wrong" } }, res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.http_code, 401);
+  assert.equal(res.body.response.data, null);
+});

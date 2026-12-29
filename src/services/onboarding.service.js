@@ -19,13 +19,13 @@ const employeeDocumentService = require("./employee-document.service");
 const announcementService = require("./announcement.service");
 const { presentEmployeeImage } = require("../utils/privateMediaUrls");
 const emailDeliveryError = require("../utils/emailDeliveryError");
+const { offerWorkingHours } = require("../utils/offerWorkingHours");
 
 const withoutCandidateAvatarKey = (candidate) => {
   if (!candidate) return candidate;
   const safeCandidate = { ...candidate };
   delete safeCandidate.avatarStorageKey;
-  // The offer snapshot keeps the template with its private storage paths (letterhead images, PDFs).
-  // Candidates and the HR screens never need it, so it is not sent in API responses.
+   
   if (safeCandidate.offerLetterData && typeof safeCandidate.offerLetterData === "object") {
     const { template, ...offer } = safeCandidate.offerLetterData;
     safeCandidate.offerLetterData = offer;
@@ -33,14 +33,20 @@ const withoutCandidateAvatarKey = (candidate) => {
   return safeCandidate;
 };
 
-// The onboarding database enum predates the employee-document enum. Accept the
-// names used by the current portal and persist the values supported by
-// DocumentType so uploads from both portal versions keep working.
+ 
 const ONBOARDING_DOCUMENT_TYPE_ALIASES = {
   AADHAAR: "GOVT_ID",
   PAN: "TAX_ID",
   EXPERIENCE_LETTER: "PREVIOUS_EXPERIENCE",
   RELIEVING_LETTER: "PREVIOUS_EXPERIENCE",
+};
+
+// HR notes written during review must not drop the marker that links a rehire to the earlier exit.
+const keepRehireMarker = (current, incoming) => {
+  const next = String(incoming || "").trim();
+  if (!next) return current;
+  const marker = /\[rehire:[0-9a-f-]+\]/i.exec(current || "")?.[0];
+  return marker && !next.includes(marker) ? `${next} ${marker}` : next;
 };
 
 const PORTAL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -843,7 +849,7 @@ class OnboardingService {
       data: {
         status: newStatus,
         hrReviewerId: hrUserId,
-        hrNotes: hrNotes ? String(hrNotes).trim() : candidate.hrNotes,
+        hrNotes: keepRehireMarker(candidate.hrNotes, hrNotes),
         hrVerifiedAt: new Date(),
       },
       include: {
@@ -920,6 +926,7 @@ class OnboardingService {
     const specialAllowance = Math.round(salaryVal * 0.2);
     const chosenOfferTemplate = resolveOfferTemplate(candidate.organization, approvalData.templateId);
     const offerTemplate = chosenOfferTemplate.template;
+    const attendancePolicy = await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true, weeklyOffDays: true } });
 
     const offerLetterData = {
       organizationId,
@@ -945,9 +952,9 @@ class OnboardingService {
         specialAllowanceMonthly: specialAllowance,
       },
       terms: {
-        probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
+        probationMonths: attendancePolicy?.probationMonths ?? 3,
         noticePeriodDays: 30,
-        workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
+        workingHours: await offerWorkingHours(organizationId, candidate, attendancePolicy),
       },
       template: offerTemplate,
       templateId: chosenOfferTemplate.id,
@@ -1233,8 +1240,18 @@ class OnboardingService {
     }
 
     if (candidate.offerLetterData) {
+      // Offers already sent keep their issued terms as a snapshot. Unsent
+      // generated offers can safely be refreshed from the current company/shift policy.
+      let offerLetter = candidate.offerLetterData;
+      if (!["OFFER_SENT", "OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED", "ACTIVATED"].includes(candidate.status)) {
+        const workingHours = await offerWorkingHours(organizationId, candidate);
+        if (offerLetter?.terms?.workingHours !== workingHours) {
+          offerLetter = { ...offerLetter, terms: { ...(offerLetter.terms || {}), workingHours } };
+          await prisma.onboardingCandidate.update({ where: { id: candidate.id }, data: { offerLetterData: offerLetter } });
+        }
+      }
       return {
-        offerLetter: candidate.offerLetterData,
+        offerLetter,
         referenceNo: candidate.offerLetterRef,
         generatedAt: candidate.offerLetterGeneratedAt,
       };
@@ -1277,7 +1294,7 @@ class OnboardingService {
       terms: {
         probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
-        workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
+        workingHours: await offerWorkingHours(organizationId, candidate),
       },
       template: offerTemplate,
       templateId: chosenOfferTemplate.id,
@@ -1370,7 +1387,7 @@ class OnboardingService {
       terms: {
         probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
         noticePeriodDays: 30,
-        workingHours: "09:00 AM - 06:00 PM (Monday to Friday)",
+        workingHours: await offerWorkingHours(organizationId, candidate),
       },
       template: offerTemplate,
       templateId: chosenOfferTemplate.id,
@@ -1458,7 +1475,13 @@ class OnboardingService {
           hraMonthly: Math.round(salaryMonthly * 0.3),
           specialAllowanceMonthly: Math.round(salaryMonthly * 0.2),
         },
-        terms: candidate.offerLetterData?.terms || { probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3, noticePeriodDays: 30, workingHours: "09:00 AM - 06:00 PM (Monday to Friday)" },
+        terms: {
+          ...(candidate.offerLetterData?.terms || {
+            probationMonths: (await prisma.attendancePolicy.findUnique({ where: { organizationId }, select: { probationMonths: true } }))?.probationMonths ?? 3,
+            noticePeriodDays: 30,
+          }),
+          workingHours: await offerWorkingHours(organizationId, candidate),
+        },
         template: offerTemplate,
         templateId: chosenOfferTemplate.id,
         templateName: chosenOfferTemplate.name,
@@ -1504,7 +1527,7 @@ class OnboardingService {
         offerLetterRef: offerLetterData.referenceNo,
         offerLetterData,
         offerLetterGeneratedAt: candidate.offerLetterGeneratedAt || new Date(),
-        hrNotes: hrReviewNotes ? String(hrReviewNotes).trim() : candidate.hrNotes,
+        hrNotes: keepRehireMarker(candidate.hrNotes, hrReviewNotes),
       },
       include: {
         branch: { select: { id: true, name: true } },
