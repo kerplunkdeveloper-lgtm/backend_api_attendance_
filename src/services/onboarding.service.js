@@ -25,8 +25,7 @@ const withoutCandidateAvatarKey = (candidate) => {
   if (!candidate) return candidate;
   const safeCandidate = { ...candidate };
   delete safeCandidate.avatarStorageKey;
-  // The offer snapshot keeps the template with its private storage paths (letterhead images, PDFs).
-  // Candidates and the HR screens never need it, so it is not sent in API responses.
+   
   if (safeCandidate.offerLetterData && typeof safeCandidate.offerLetterData === "object") {
     const { template, ...offer } = safeCandidate.offerLetterData;
     safeCandidate.offerLetterData = offer;
@@ -34,9 +33,7 @@ const withoutCandidateAvatarKey = (candidate) => {
   return safeCandidate;
 };
 
-// The onboarding database enum predates the employee-document enum. Accept the
-// names used by the current portal and persist the values supported by
-// DocumentType so uploads from both portal versions keep working.
+ 
 const ONBOARDING_DOCUMENT_TYPE_ALIASES = {
   AADHAAR: "GOVT_ID",
   PAN: "TAX_ID",
@@ -44,9 +41,16 @@ const ONBOARDING_DOCUMENT_TYPE_ALIASES = {
   RELIEVING_LETTER: "PREVIOUS_EXPERIENCE",
 };
 
+// HR notes written during review must not drop the marker that links a rehire to the earlier exit.
+const keepRehireMarker = (current, incoming) => {
+  const next = String(incoming || "").trim();
+  if (!next) return current;
+  const marker = /\[rehire:[0-9a-f-]+\]/i.exec(current || "")?.[0];
+  return marker && !next.includes(marker) ? `${next} ${marker}` : next;
+};
+
 const PORTAL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const CLOSED_PORTAL_STATUSES = new Set(["ACTIVATED", "REJECTED", "OFFER_REJECTED", "NO_SHOW"]);
-const ISSUED_OFFER_STATUSES = new Set(["OFFER_SENT", "OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED", "ACTIVATED"]);
 
 // Keep all joining dates date-only. Constructing a Date from a locale string
 // causes the same candidate to appear one day early/late in some timezones.
@@ -845,7 +849,7 @@ class OnboardingService {
       data: {
         status: newStatus,
         hrReviewerId: hrUserId,
-        hrNotes: hrNotes ? String(hrNotes).trim() : candidate.hrNotes,
+        hrNotes: keepRehireMarker(candidate.hrNotes, hrNotes),
         hrVerifiedAt: new Date(),
       },
       include: {
@@ -1239,7 +1243,7 @@ class OnboardingService {
       // Offers already sent keep their issued terms as a snapshot. Unsent
       // generated offers can safely be refreshed from the current company/shift policy.
       let offerLetter = candidate.offerLetterData;
-      if (!ISSUED_OFFER_STATUSES.has(candidate.status)) {
+      if (!["OFFER_SENT", "OFFER_ACCEPTED", "PRE_JOINING", "JOINING_RESCHEDULED", "ACTIVATED"].includes(candidate.status)) {
         const workingHours = await offerWorkingHours(organizationId, candidate);
         if (offerLetter?.terms?.workingHours !== workingHours) {
           offerLetter = { ...offerLetter, terms: { ...(offerLetter.terms || {}), workingHours } };
@@ -1523,7 +1527,7 @@ class OnboardingService {
         offerLetterRef: offerLetterData.referenceNo,
         offerLetterData,
         offerLetterGeneratedAt: candidate.offerLetterGeneratedAt || new Date(),
-        hrNotes: hrReviewNotes ? String(hrReviewNotes).trim() : candidate.hrNotes,
+        hrNotes: keepRehireMarker(candidate.hrNotes, hrReviewNotes),
       },
       include: {
         branch: { select: { id: true, name: true } },

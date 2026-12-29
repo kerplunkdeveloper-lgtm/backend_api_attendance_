@@ -39,11 +39,7 @@ const notifyMany = async (organizationId, userIds, title, message, type = "ATTEN
 };
 
 class DayOffWorkService {
-  /**
-   * An employee asks to work on a day off. Weekly-off requests may be marked
-   * for post-work approval so the employee can punch first and be reviewed tomorrow.
-   * Older clients can omit the date to request for today. A rejected request can be reopened.
-   */
+   
   async createRequest(userId, organizationId, { reasonType, note, date: requestedDate, approvalAfterWork = false } = {}) {
     const reviewAfterWork = approvalAfterWork === true;
     const reason = String(reasonType || "").toUpperCase();

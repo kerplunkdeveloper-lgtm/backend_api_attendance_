@@ -54,6 +54,20 @@ module.exports = {
   yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
   yazhiniEmployees: wrap((req) => yazhini.listEligibleEmployees(req.user)),
   yazhiniInitiate: wrap((req) => yazhini.initiateCall(req.user, req.body)),
+  async yazhiniSessionStart(req, res) {
+    const authorization = String(req.headers.authorization || "");
+    const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+    try {
+      const data = await yazhini.createExotelSessionStartResponse(req.body, token);
+      return res.status(200).json({ http_code: 200, response: { data } });
+    } catch (error) {
+      if (error?.statusCode === 401) {
+        return res.status(401).json({ http_code: 401, response: { data: null, error_data: { message: "Invalid session webhook credentials." } } });
+      }
+      logger.error("ai.yazhini_session_start_failed", { requestId: req.requestId, error });
+      return res.status(500).json({ http_code: 500, response: { data: null, error_data: { message: "Session setup is temporarily unavailable." } } });
+    }
+  },
   async yazhiniWebhook(req, res) {
     if (!yazhini.verifyExotelCallbackToken(req.query.token)) return res.status(401).json({ success: false, message: "Invalid provider callback token." });
     try {

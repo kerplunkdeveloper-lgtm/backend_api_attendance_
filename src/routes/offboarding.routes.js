@@ -29,6 +29,13 @@ router.get(
   offboardingController.getNoticeSummary,
 );
 
+// Former employees who were invited back. Must stay above "/:id".
+router.get(
+  "/rehires",
+  authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"),
+  offboardingController.getRehires,
+);
+
 // 4. Details of an exit. Employees may only read their own — the controller
 // checks ownership, since exit records carry settlement figures.
 router.get("/:id", offboardingController.getExitDetails);
