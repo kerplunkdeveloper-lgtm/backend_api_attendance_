@@ -14,6 +14,7 @@ const TRANSFERRERS = ["SUPER_ADMIN", "COMPANY_ADMIN", "HR"];
 router.get("/", controller.list);
 router.get("/history", authorizeRoles(...EDITORS), controller.history);
 router.post("/transfer", authorizeRoles(...TRANSFERRERS), controller.transfer);
+router.post("/auto-arrange", authorizeRoles(...EDITORS), controller.autoArrange);
 router.post("/", authorizeRoles(...EDITORS), controller.create);
 router.patch("/members/:memberId", authorizeRoles(...EDITORS), controller.updateMember);
 router.put("/:id", authorizeRoles(...EDITORS), controller.update);

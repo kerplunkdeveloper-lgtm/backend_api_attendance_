@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const prisma = require("../config/database");
+const yazhiniHr = require("./yazhini-hr.service");
 
 const PURPOSES = new Set(["MISSING_PUNCH", "LATE_REMINDER", "LEAVE_STATUS", "OVERTIME_REMINDER", "INTERVIEW_SCHEDULING", "EMPLOYEE_SUPPORT"]);
 const HR_ROLES = new Set(["HR", "COMPANY_ADMIN", "SUPER_ADMIN"]);
@@ -42,6 +43,16 @@ function getStatus() {
     ["YAZHINI_EXOTEL_STATUS_CALLBACK_URL", config.callbackUrl],
     ["YAZHINI_EXOTEL_CALLBACK_TOKEN", process.env.YAZHINI_EXOTEL_CALLBACK_TOKEN],
   ].filter(([, value]) => !value).map(([name]) => name);
+  const otp = yazhiniHr.otpConfig();
+  const otpMissing = [
+    ["YAZHINI_OTP_DELIVERY_ENABLED", otp.enabled],
+    ["YAZHINI_OTP_INPUT_MODE=clocked-app", otp.inputMode === "clocked-app"],
+    ["EXOTEL_ACCOUNT_SID", otp.accountSid],
+    ["EXOTEL_SMS_SENDER_ID", otp.senderId],
+    ["EXOTEL_DLT_ENTITY_ID", otp.dltEntityId],
+    ["EXOTEL_DLT_TEMPLATE_ID", otp.dltTemplateId],
+    ["YAZHINI_OTP_HASH_SECRET", otp.hashSecret],
+  ].filter(([, value]) => !value).map(([name]) => name);
   return {
     agent: "Clocked",
     provider: "Exotel",
@@ -53,6 +64,13 @@ function getStatus() {
     missing,
     statusCallbacksConfigured: callbackMissing.length === 0,
     callbackMissing,
+    identityVerification: {
+      provider: "Exotel SMS",
+      inputMode: otp.inputMode || "unselected",
+      configured: yazhiniHr.otpDeliveryReady(otp),
+      enabled: otp.enabled,
+      missing: otpMissing,
+    },
     recurringCallsEnabled: false,
     recordingEnabled: false,
     supportedPurposes: [...PURPOSES],
@@ -301,6 +319,7 @@ async function captureToolOutcome(input, presentedSecret, db = prisma) {
   if (!callId || callId.length > 64 || !/^[A-Z0-9_]{2,40}$/.test(outcomeCode) || reason.length > 500) {
     const error = new Error("Invalid call outcome."); error.statusCode = 400; throw error;
   }
+  await yazhiniHr.getVerifiedCall(callId, presentedSecret, db);
   const result = await db.yazhiniCall.updateMany({
     where: { id: callId, purpose: { in: [...PURPOSES] }, status: { in: ["INITIATING", "IN_PROGRESS"] } },
     data: { outcomeCode, ...(reason ? { capturedReason: reason } : {}) },
@@ -315,11 +334,7 @@ async function getCallContext(input, presentedSecret, db = prisma) {
   if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) { const error = new Error("Invalid Yazhini tool credentials."); error.statusCode = 401; throw error; }
   const callId = String(input?.callId || "");
   if (!callId || callId.length > 64) { const error = new Error("Invalid call reference."); error.statusCode = 400; throw error; }
-  const call = await db.yazhiniCall.findFirst({
-    where: { id: callId, providerCallSid: { not: null }, status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } },
-    select: { organizationId: true, employeeId: true, purpose: true, employee: { select: { firstName: true, lastName: true, shift: { select: { startTime: true } } } } },
-  });
-  if (!call) return { available: false };
+  const call = await yazhiniHr.getVerifiedCall(callId, presentedSecret, db);
   const result = { available: true, purpose: call.purpose, employeeName: [call.employee.firstName, call.employee.lastName].filter(Boolean).join(" ") };
   if (["MISSING_PUNCH", "LATE_REMINDER"].includes(call.purpose)) result.shiftStart = call.employee.shift?.startTime || null;
   if (call.purpose === "LEAVE_STATUS") {

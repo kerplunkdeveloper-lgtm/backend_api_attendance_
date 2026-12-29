@@ -1,0 +1,86 @@
+# Yazhini Exotel alpha setup
+
+This document describes the current backend contract and the dashboard work still required. It does not enable calls or send OTPs.
+
+## Safety switches and server secrets
+
+Keep these settings false in the alpha secret store until end-to-end checks pass:
+
+```env
+YAZHINI_LIVE_CALLS_ENABLED=false
+YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED=false
+YAZHINI_OTP_DELIVERY_ENABLED=false
+YAZHINI_OTP_INPUT_MODE=clocked-app
+```
+
+The local ignored backend `.env` now has generated values for `YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN`, `YAZHINI_TOOL_SHARED_SECRET`, `YAZHINI_EXOTEL_CALLBACK_TOKEN`, and `YAZHINI_OTP_HASH_SECRET`. They must be copied to the alpha secret store through its secret-management UI, not into a deployment file, dashboard tool body, transcript, or log. Existing Exotel API key/token values were preserved.
+
+Set the account-specific values only in the alpha secret store after the owner confirms them:
+
+```env
+EXOTEL_ACCOUNT_SID=<account SID>
+EXOTEL_CALLER_ID=<approved ExoPhone>
+YAZHINI_EXOTEL_MODE=voice-agent-flow
+YAZHINI_EXOTEL_FLOW_URL=<App Bazaar Voice Agent flow URL>
+YAZHINI_EXOTEL_STATUS_CALLBACK_URL=<public HTTPS backend URL>/api/ai/yazhini/provider-webhook
+EXOTEL_SMS_SENDER_ID=<DLT-approved sender ID>
+EXOTEL_DLT_ENTITY_ID=<registered DLT entity ID>
+EXOTEL_DLT_TEMPLATE_ID=<approved transactional OTP template ID>
+```
+
+Exotel's SMS API requires an approved sender ID and, for India, a DLT entity ID; the template must be registered and match the body. A successful API response means accepted, not delivered. No SMS request was made during implementation. See [Exotel Send SMS](https://developer.exotel.com/docs/sms-api/api-reference/send-sms) and [Transactional SMS](https://developer.exotel.com/docs/sms-support/transactional-sms). Sending a real OTP may incur SMS charges and needs separate approval.
+
+## Session Start webhook
+
+Configure the existing agent's Session Start webhook:
+
+- Method: `POST`
+- URL: `https://<alpha-backend-host>/api/ai/yazhini/session-start`
+- Header: `Authorization: Bearer <YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN>`
+- Exotel payload: use the actual `external_id` call SID supplied by Exotel.
+- Response: `session_constants.clocked_call_id` is the opaque Clocked `YazhiniCall.id` mapped from that active Exotel SID.
+
+Unknown, completed, or uncorrelated calls receive an end-call response. Never accept a call ID from spoken input.
+
+## Exotel HTTP tools
+
+For each Exotel HTTP tool, add `x-yazhini-tool-secret` as a constant header from the Exotel integration's protected credential store. Every request body's `callId` must use the Dynamic Variable `session_constants.clocked_call_id`. Never map that field from an LLM Prompt.
+
+| Tool | Method and path | Request body | Notes |
+| --- | --- | --- | --- |
+| Identity status | `POST /api/ai/yazhini/tool-identity-status` | `{"callId":"<session_constants.clocked_call_id>"}` | Returns whether to continue or ask the employee to open Clocked. It returns no HR data. |
+| Attendance | `POST /api/ai/yazhini/tool-data` | `{"callId":"<session_constants.clocked_call_id>","action":"attendance"}` | Employee's own recent attendance; location fields are omitted. |
+| Leave balance | Same | `{"callId":"<session_constants.clocked_call_id>","action":"leave_balance"}` | Calls the existing leave service. |
+| Leave status | Same | `{"callId":"<session_constants.clocked_call_id>","action":"leave_status"}` | Calls the existing leave service. |
+| Permission | Same | `{"callId":"<session_constants.clocked_call_id>","action":"permission"}` | Read-only employee permission history and allowance. |
+| Overtime | Same | `{"callId":"<session_constants.clocked_call_id>","action":"overtime"}` | Read-only employee overtime history. |
+| Payroll | Same | `{"callId":"<session_constants.clocked_call_id>","action":"payroll"}` | Employee's disbursed payslip summary only. |
+| Shift details | Same | `{"callId":"<session_constants.clocked_call_id>","action":"shift_details"}` | Uses the employee's assigned shift. |
+| HR ticket | `POST /api/ai/yazhini/tool-ticket` | `{"callId":"<session_constants.clocked_call_id>","subject":"<LLM Prompt>","description":"<LLM Prompt>"}` | Creates a ticket via the existing support service. Returns only reference, subject, and status. |
+| HR escalation | `POST /api/ai/yazhini/tool-escalation` | `{"callId":"<session_constants.clocked_call_id>","subject":"<optional LLM Prompt>","description":"<LLM Prompt>"}` | Creates an urgent HR ticket via the existing support service. |
+| Outcome capture | `POST /api/ai/yazhini/tool-outcome` | `{"callId":"<session_constants.clocked_call_id>","outcomeCode":"<LLM Prompt>","employeeResponse":"<LLM Prompt>"}` | Active verified call only; do not ask for or store OTPs here. |
+
+Use `Content-Type: application/json`. All data, ticket, escalation, and outcome tools reject calls without an unexpired employee verification for that exact active call. Exotel tool parameters and session-variable substitution are documented in [Exotel HTTP tools](https://docs.exotel.com/intelligent-voice-agents/connect-your-agent-to-your-systems-with-tools) and [Session Start variables](https://docs.exotel.com/intelligent-voice-agents/send-call-events-to-your-systems).
+
+## Employee verification in the Clocked app
+
+The employee enters the OTP only in an authenticated Clocked app session. The voice assistant must never ask the employee to say or type an OTP in the conversation.
+
+- `GET /api/ai/yazhini/identity/pending` — authenticated Clocked employee session; lists only that employee's active Yazhini calls.
+- `POST /api/ai/yazhini/identity/<callId>/otp` — authenticated employee session; empty JSON body; sends to that employee's registered mobile after rate checks.
+- `POST /api/ai/yazhini/identity/<callId>/verify` — authenticated employee session; JSON body `{"otp":"<six digits>"}`.
+
+OTP delivery stays disabled until the Exotel account SID, approved sender ID, DLT entity/template, account cost approval, and backend secret values are installed. The code is stored only as a per-call HMAC, expires after five minutes, allows at most five guesses and three sends per call, enforces cooldown and employee rate limits, and is consumed on success. A successful verification authorizes the exact call for fifteen minutes. OTP input and request bodies must not be added to transcript or request-body logging.
+
+The authenticated Clocked web app now has a `/yazhini/verify` screen that lists only the signed-in employee's active calls, requests delivery to the registered mobile, and submits the code directly to the authenticated verify endpoint. The field clears after verification and the UI tells employees not to speak the code in the call. The native mobile app does not yet have a matching screen.
+
+## Manual dashboard and deployment steps
+
+1. Confirm the exact existing `Yazhini / Clocked HRMS AI` agent and leave it in Draft during setup. Review the Tamil/English prompt, greeting, natural female voice, privacy language, and failure/escalation responses.
+2. Configure Session Start and the HTTP tools above in the existing workflow. Test tool calls against synthetic data only.
+3. Confirm the alpha backend URL, TLS, reverse-proxy reachability, `YazhiniCall` migration state, and Exotel callback allowlist. The proxy must preserve the `/api` path for webhook/tool endpoints.
+4. Assign the verified existing App Bazaar flow to the approved ExoPhone. Do not change the ExoPhone's active flow or production traffic during alpha preparation.
+5. Add the generated server secrets to alpha secrets storage and supply account SID, ExoPhone ID, flow URL, SMS sender/DLT values there. Rotate any Exotel API credentials that were previously exposed.
+6. Obtain approval for any real SMS charge and the one synthetic alpha call before testing delivery or telephony.
+7. Keep live calls, bridge verification, and OTP delivery disabled until tenant isolation, OTP expiry/replay/rate tests, Exotel session mapping, tool failures, and a synthetic end-to-end call all pass.
+8. Roll out the agent draft and enable alpha dispatch only after the owner approves the resulting reviewable configuration. Production rollout and traffic remain a separate approval.

@@ -148,7 +148,10 @@ test("maps only correlated Exotel call IDs to scoped status updates", async () =
 test("tool outcome capture checks the secret and only writes active call records", async () => {
   process.env.YAZHINI_TOOL_SHARED_SECRET = "synthetic-tool-secret";
   const updates = [];
-  const db = { yazhiniCall: { updateMany: async (query) => { updates.push(query); return { count: 1 }; } } };
+  const db = { yazhiniCall: {
+    findFirst: async () => ({ id: "call-a", organizationId: "org-a", employeeId: "employee-a", purpose: "MISSING_PUNCH", employee: { id: "employee-a", userId: "employee-user", firstName: "Synthetic", lastName: "Worker", shift: null } }),
+    updateMany: async (query) => { updates.push(query); return { count: 1 }; },
+  } };
   const input = { callId: "call-a", outcomeCode: "REASON_CAPTURED", missingPunchReason: "Transit delay" };
   await assert.rejects(() => yazhini.captureToolOutcome(input, "bad", db), { statusCode: 401 });
   assert.deepEqual(await yazhini.captureToolOutcome(input, "synthetic-tool-secret", db), { accepted: true });
@@ -160,7 +163,7 @@ test("call context is scoped through the active call ID supplied by the session 
   process.env.YAZHINI_TOOL_SHARED_SECRET = "context-secret";
   const queries = [];
   const db = {
-    yazhiniCall: { findFirst: async (query) => { queries.push(query); return { organizationId: "org-a", employeeId: "employee-a", purpose: "LEAVE_STATUS", employee: { firstName: "Synthetic", lastName: "Worker", shift: null } }; } },
+    yazhiniCall: { findFirst: async (query) => { queries.push(query); return { id: "call-leave", organizationId: "org-a", employeeId: "employee-a", purpose: "LEAVE_STATUS", identityVerifiedUntil: new Date(Date.now() + 60000), employee: { id: "employee-a", userId: "employee-user", firstName: "Synthetic", lastName: "Worker", shift: null } }; } },
     leaveRequest: { findMany: async (query) => { assert.equal(query.where.organizationId, "org-a"); assert.equal(query.where.employeeId, "employee-a"); return [{ status: "APPROVED", startDate: new Date("2026-01-01"), endDate: new Date("2026-01-02"), totalDays: 2, leaveType: { name: "Annual" } }]; } },
     overtimeRequest: { findMany: async () => assert.fail("must not query overtime") },
   };
@@ -168,7 +171,7 @@ test("call context is scoped through the active call ID supplied by the session 
   assert.equal(context.available, true);
   assert.equal(context.employeeName, "Synthetic Worker");
   assert.equal(context.leaveRequests[0].status, "APPROVED");
-  assert.deepEqual(queries[0].where, { id: "call-leave", providerCallSid: { not: null }, status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } });
+  assert.deepEqual(queries[0].where, { id: "call-leave", providerCallSid: { not: null }, status: { in: ["IN_PROGRESS"] }, identityVerifiedUntil: { gt: queries[0].where.identityVerifiedUntil.gt } });
 });
 
 test("session start authenticates Exotel and maps its call SID to an internal per-call ID", async () => {
@@ -236,6 +239,9 @@ test("local mocked HR flow records status and captures a tool outcome with its m
   };
   const created = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true }, { db, provider: { outboundCall: async () => ({ Call: { Sid: "flow-sid", Status: "in-progress" } }) } });
   assert.equal(created.status, "IN_PROGRESS");
+  state.call.identityVerifiedUntil = new Date(Date.now() + 60000);
+  state.call.employee = { id: "employee-a", userId: "employee-user", firstName: "Synthetic", lastName: "Worker", shift: null };
+  db.yazhiniCall.findFirst = async () => state.call;
   process.env.YAZHINI_TOOL_SHARED_SECRET = "local-tool-secret";
   assert.deepEqual(await yazhini.captureToolOutcome({ callId: "flow-call", outcomeCode: "REASON_CAPTURED", missingPunchReason: "Metro service was delayed" }, "local-tool-secret", db), { accepted: true });
   await yazhini.processExotelStatus({ CallSid: "flow-sid", Status: "completed" }, db);

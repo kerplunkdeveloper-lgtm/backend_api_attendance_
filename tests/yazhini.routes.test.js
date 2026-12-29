@@ -127,6 +127,12 @@ const post = (route, body, secret, extraHeaders = {}) => new Promise((resolve, r
 const CONTEXT = "/api/ai/yazhini/tool-context";
 const OUTCOME = "/api/ai/yazhini/tool-outcome";
 const SESSION_START = "/api/ai/yazhini/session-start";
+const TOOL_ROUTES = [
+  ["/api/ai/yazhini/tool-identity-status", (callId) => ({ callId })],
+  ["/api/ai/yazhini/tool-data", (callId) => ({ callId, action: "attendance" })],
+  ["/api/ai/yazhini/tool-ticket", (callId) => ({ callId, subject: "Synthetic", description: "Synthetic" })],
+  ["/api/ai/yazhini/tool-escalation", (callId) => ({ callId, subject: "Synthetic", description: "Synthetic" })],
+];
 const outcomeFor = (callId) => ({ callId, outcomeCode: "reason_captured", missingPunchReason: "  Synthetic transit delay  " });
 const ROUTES = [[CONTEXT, (callId) => ({ callId })], [OUTCOME, outcomeFor]];
 
@@ -150,6 +156,11 @@ test("a missing or wrong secret is rejected before any database access", async (
       assert.equal(response.status, 401, `${route} with ${JSON.stringify(secret)}`);
       assert.equal(response.body.success, false);
       assert.equal(response.body.message, "Invalid Yazhini tool credentials.");
+    }
+  }
+  for (const [route, body] of TOOL_ROUTES) {
+    for (const secret of attempts) {
+      assert.equal((await post(route, body("call-live"), secret)).status, 401, route);
     }
   }
 });
@@ -177,5 +188,16 @@ test("a missing, empty or over-long callId is rejected before any database acces
       assert.equal(response.status, 400, `${route} with ${JSON.stringify(callId)}`);
       assert.equal(response.body.success, false);
     }
+  }
+});
+
+test("OTP request and verification routes require an authenticated Clocked app session", async () => {
+  for (const route of [
+    "/api/ai/yazhini/identity/pending",
+    "/api/ai/yazhini/identity/synthetic-call/otp",
+    "/api/ai/yazhini/identity/synthetic-call/verify",
+  ]) {
+    const response = await post(route, { otp: "123456" });
+    assert.equal(response.status, 401, route);
   }
 });

@@ -2,6 +2,7 @@ const service = require("../services/ai.service");
 const { sendControllerError, isUnexpectedServerError } = require("../utils/controllerError");
 const logger = require("../utils/logger");
 const yazhini = require("../services/yazhini.service");
+const yazhiniHr = require("../services/yazhini-hr.service");
 const wrap = (fn) => async (req, res) => { try { return res.json({ success: true, data: await fn(req) }); } catch (e) { return sendControllerError(res, e); } };
 const chatInput = (req) => ({ user: req.user, conversationId: req.body.conversationId, message: req.body.message, selectedEmployeeId: req.body.selectedEmployeeId, pageContext: req.body.pageContext });
 
@@ -54,6 +55,9 @@ module.exports = {
   yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
   yazhiniEmployees: wrap((req) => yazhini.listEligibleEmployees(req.user)),
   yazhiniInitiate: wrap((req) => yazhini.initiateCall(req.user, req.body)),
+  yazhiniIdentityPending: wrap((req) => yazhiniHr.listPendingCalls(req.user)),
+  yazhiniRequestOtp: wrap((req) => yazhiniHr.requestOtp(req.user, req.params.callId)),
+  yazhiniVerifyOtp: wrap((req) => yazhiniHr.verifyOtp(req.user, req.params.callId, req.body?.otp)),
   async yazhiniSessionStart(req, res) {
     const authorization = String(req.headers.authorization || "");
     const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
@@ -96,6 +100,33 @@ module.exports = {
     try {
       const result = await yazhini.captureToolOutcome(req.body, req.headers["x-yazhini-tool-secret"]);
       return res.json({ success: true, data: result });
+    } catch (error) { return sendControllerError(res, error); }
+  },
+  async yazhiniToolIdentityStatus(req, res) {
+    try {
+      const data = await yazhiniHr.getIdentityStatus(req.body?.callId, req.headers["x-yazhini-tool-secret"]);
+      return res.json({ success: true, data });
+    } catch (error) { return sendControllerError(res, error); }
+  },
+  async yazhiniToolData(req, res) {
+    try {
+      const call = await yazhiniHr.getVerifiedCall(req.body?.callId, req.headers["x-yazhini-tool-secret"]);
+      const data = await yazhiniHr.getToolData(call, String(req.body?.action || "").trim().toLowerCase());
+      return res.json({ success: true, data });
+    } catch (error) { return sendControllerError(res, error); }
+  },
+  async yazhiniToolTicket(req, res) {
+    try {
+      const call = await yazhiniHr.getVerifiedCall(req.body?.callId, req.headers["x-yazhini-tool-secret"]);
+      const data = await yazhiniHr.createSupportTicket(call, req.body);
+      return res.status(201).json({ success: true, data });
+    } catch (error) { return sendControllerError(res, error); }
+  },
+  async yazhiniToolEscalation(req, res) {
+    try {
+      const call = await yazhiniHr.getVerifiedCall(req.body?.callId, req.headers["x-yazhini-tool-secret"]);
+      const data = await yazhiniHr.escalateToHr(call, req.body);
+      return res.status(201).json({ success: true, data });
     } catch (error) { return sendControllerError(res, error); }
   },
   async yazhiniToolContext(req, res) {

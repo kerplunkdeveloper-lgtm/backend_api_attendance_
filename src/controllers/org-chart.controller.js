@@ -18,5 +18,6 @@ module.exports = {
   remove: run((req) => service.remove(req.user.organizationId, req.params.id, req.user), 200, "Box removed from the chart"),
   updateMember: run((req) => service.updateMemberLabel(req.user.organizationId, req.params.memberId, req.body || {}, req.user), 200, "Title updated"),
   history: run((req) => lifecycle.listHistory(req.user.organizationId, { nodeId: req.query.nodeId, employeeId: req.query.employeeId, limit: req.query.limit })),
+  autoArrange: run((req) => require("../services/org-chart-department.service").place(req.user.organizationId, { performedById: req.user.id }), 200, "Chart arranged by department"),
   transfer: run((req) => lifecycle.transferResponsibilities(req.user.organizationId, req.user, req.body || {}), 200, "Reporting responsibilities updated"),
 };

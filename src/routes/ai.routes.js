@@ -14,6 +14,9 @@ router.get("/yazhini/status", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR
 router.get("/yazhini/calls", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniCalls);
 router.get("/yazhini/employees", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniEmployees);
 router.post("/yazhini/calls", authorizeRoles("SUPER_ADMIN", "COMPANY_ADMIN", "HR"), controller.yazhiniInitiate);
+router.get("/yazhini/identity/pending", controller.yazhiniIdentityPending);
+router.post("/yazhini/identity/:callId/otp", controller.yazhiniRequestOtp);
+router.post("/yazhini/identity/:callId/verify", controller.yazhiniVerifyOtp);
 // Confirm-before-write: the model only prepares; these run or drop one prepared action.
 router.post("/actions/prepare", controller.prepareAction);
 router.post("/actions/confirm", controller.confirmAction);

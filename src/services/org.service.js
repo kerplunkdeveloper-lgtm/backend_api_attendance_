@@ -335,7 +335,7 @@ async function removeExitDocumentAsset(organizationId, kind) {
 }
 
 const CELEBRATION_KINDS = ["Birthday", "Work anniversary", "New joiner"];
-const CELEBRATION_STYLES = new Set(["default", "sunrise", "midnight", "royalPortrait"]);
+const CELEBRATION_STYLES = new Set(["default", "sunrise", "midnight", "royalPortrait", "royalLandscape", "elegant", "confetti"]);
 
 function normalizeCelebrationTemplates(value) {
   const source = value && typeof value === "object" ? value : {};
@@ -344,7 +344,9 @@ function normalizeCelebrationTemplates(value) {
     const orientation = raw.orientation === "portrait" ? "portrait" : "landscape";
     const royal = raw.styleId === "royalPortrait" && orientation === "portrait";
     return [kind, {
-      styleId: CELEBRATION_STYLES.has(raw.styleId) && (raw.styleId !== "royalPortrait" || orientation === "portrait") ? raw.styleId : "default",
+      styleId: CELEBRATION_STYLES.has(raw.styleId)
+        && (raw.styleId !== "royalPortrait" || orientation === "portrait")
+        && (raw.styleId !== "royalLandscape" || orientation === "landscape") ? raw.styleId : "default",
       background: typeof raw.background === "string" && raw.background.startsWith("s3://") ? raw.background : null,
       orientation,
       format: royal && raw.format === "status" ? "status" : "card",
