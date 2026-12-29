@@ -174,18 +174,15 @@ test("session-start route rejects requests without its server-only bearer secret
 
 test("alpha diagnostic returns authenticated static Session Start response fixtures", async (t) => {
   const previous = {
-    enabled: process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED,
     publicUrl: process.env.BACKEND_PUBLIC_URL,
     token: process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN,
   };
   t.after(() => {
     for (const [key, value] of Object.entries({
-      YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED: previous.enabled,
       BACKEND_PUBLIC_URL: previous.publicUrl,
       YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN: previous.token,
     })) value === undefined ? delete process.env[key] : process.env[key] = value;
   });
-  process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED = "true";
   process.env.BACKEND_PUBLIC_URL = "https://api-alpha.goclocked.com";
   process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "synthetic-session-token";
 
@@ -205,7 +202,7 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
   const denied = await post(SESSION_START_DIAGNOSTIC, {}, undefined, { authorization: "Bearer wrong" });
   assert.equal(denied.status, 401);
 
-  process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED = "false";
+  process.env.BACKEND_PUBLIC_URL = "https://api.goclocked.com";
   const closed = await post(SESSION_START_DIAGNOSTIC, {}, undefined, headers);
   assert.equal(closed.status, 404);
 });

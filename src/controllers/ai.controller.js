@@ -54,12 +54,12 @@ module.exports = {
   yazhiniStatus: wrap(() => yazhini.getStatus()),
   async yazhiniSessionStartDiagnostic(req, res) {
     // This fixture is intentionally detached from call lookup and state updates.
-    // Both explicit alpha opt-in and the known alpha API hostname are required.
+    // Pin it to the known alpha host so no runtime flag or production hostname can expose it.
     let alphaHost = false;
     try {
       alphaHost = new URL(String(process.env.BACKEND_PUBLIC_URL || "")).hostname === "api-alpha.goclocked.com";
     } catch { /* A missing or malformed URL keeps this endpoint closed. */ }
-    if (process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED !== "true" || !alphaHost) {
+    if (!alphaHost) {
       return res.status(404).json({ http_code: 404, response: { data: null, error_data: { message: "Not found." } } });
     }
 

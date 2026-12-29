@@ -44,7 +44,7 @@ Unknown, completed, or uncorrelated calls receive an end-call response. Never ac
 
 ## Isolated Session Start diagnostic
 
-The alpha-only diagnostic route returns static fixtures and does not read or update `YazhiniCall`. It is closed unless the alpha secret store has `YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED=true` and `BACKEND_PUBLIC_URL=https://api-alpha.goclocked.com`. It uses the existing `YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN` bearer authentication. Keep the flag unset/false outside alpha and turn it off after validation.
+The alpha-only diagnostic route returns static fixtures and does not read or update `YazhiniCall`. It is served only when `BACKEND_PUBLIC_URL=https://api-alpha.goclocked.com` and uses the existing `YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN` bearer authentication. The exact hostname check keeps this route unavailable on production hosts.
 
 - Greeting fixture: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=greeting_message`
 - Comparison fixture: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=call_action`
@@ -53,7 +53,7 @@ The alpha-only diagnostic route returns static fixtures and does not read or upd
 
 Both fixtures use the documented `http_code` / `response.data` envelope. Exotel's current docs show both `greeting_message: { text: ... }` and `call_action: { type: "end" | "transfer", announcement?: ... }` as supported Session Start fields. Neither example uses a `method` field, so the reported “method is missing or not a string” error is not explained by either documented response field alone. Compare both validation results with the same POST method, bearer authentication, and request settings; if both fail identically, inspect the webhook's configured HTTP method and any `webhook_config` override values. The diagnostic does not use or alter the production call mapping. The production Session Start URL remains `/api/ai/yazhini/session-start`.
 
-Validation steps: first confirm the alpha deployment has the diagnostic flag enabled and the alpha URL setting above; configure the greeting URL in the Draft agent and run Exotel's webhook validation; record the HTTP status and validation text; repeat with only `shape=call_action` changed; then restore the production Session Start URL and disable the diagnostic flag. Do not roll out the agent or place a live call for this schema check.
+Validation steps: confirm the alpha URL setting above; configure the greeting URL in the Draft agent and run Exotel's webhook validation; record the HTTP status and validation text; repeat with only `shape=call_action` changed; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
 
 ## Exotel HTTP tools
 
