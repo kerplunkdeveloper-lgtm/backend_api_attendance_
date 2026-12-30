@@ -181,6 +181,7 @@ app.use(
 app.use("/api/public/email-assets", emailAssetRoutes);
 app.use(apiRateLimiter);
 app.post("/api/ai/yazhini/session-start", aiController.yazhiniSessionStart);
+app.post("/api/ai/yazhini/session-end", aiController.yazhiniSessionEnd);
 app.post("/api/ai/yazhini/session-start-diagnostic", aiController.yazhiniSessionStartDiagnostic);
 app.post("/api/ai/yazhini/tool-context", aiController.yazhiniToolContext);
 app.post("/api/ai/yazhini/tool-identity-status", aiController.yazhiniToolIdentityStatus);

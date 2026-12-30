@@ -59,6 +59,32 @@ All fixtures use the root `http_code` / `response.data` envelope. The experiment
 
 The actual Session Start route returns the validated root `http_code`, `method`, and UUID `request_id`, with `response.http_code` and the mapped Session Start data under `response.data`. It retains fail-closed `call_action` responses for unknown or uncorrelated call IDs and preserves HTTP 401/500 statuses.
 
+## Session End reporting webhook
+
+Configure Session End on the alpha agent:
+
+- Method: `POST`
+- URL: `https://api-alpha.goclocked.com/api/ai/yazhini/session-end`
+- Authentication: Exotel Bearer authentication using the dedicated alpha secret `YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN`.
+- Keep the Session Start webhook and all employee verification/tool credentials unchanged.
+
+The handler accepts Exotel `session_end` payloads only when `external_id` (or `metadata.call_sid`) and `session_id` both match the same existing `YazhiniCall`; a supplied `conversation_id` must also match. Missing, mismatched, ambiguous, or cross-record identities are rejected. Session Start stores Exotel's `session_id` for this correlation. Retries are idempotent, and callbacks older than the last accepted `end_time` are ignored. Equal-time conflicting callbacks are rejected.
+
+Only these `structured_outputs` values are persisted when present: `hr_query_category`, `resolution_status`, `verification_status`, `hr_escalation`, `conversation_language`, and `call_summary`. Values are type/length checked, limited to the allowlist, and summaries have markup, control characters, credential-like values, email addresses, and phone-like numbers redacted. Raw callback bodies and transcripts are not persisted. `verification_status` is reporting only and does not affect Clocked identity verification or tool authorization. Exotel documents that transcripts are not included in Session End callbacks.
+
+The event response uses the established Exotel envelope: root `http_code`, `method: "POST"`, UUID `request_id`, and `response.http_code` with `response.data`. HTTP errors retain the matching numeric codes and the same envelope. HR, Company Admin, and Super Admin users can view the report fields in the existing organization-scoped `GET /api/ai/yazhini/calls` history API; no new unauthenticated history route was added.
+
+Generate and store the token only in the alpha secret store. Example commands for AWS Systems Manager Parameter Store (replace the parameter name with the existing alpha secret path used by this deployment; the value is never printed):
+
+```bash
+set +x
+YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN="$(openssl rand -hex 32)"
+aws ssm put-parameter --name '/clocked/alpha/YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN' --type SecureString --overwrite --value "$YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN"
+unset YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN
+```
+
+If alpha injects secrets from a different SSM path or secret manager, use that existing mechanism and do not put the value in a repository, deployment command argument visible in shell history, or Exotel request body. Configure Exotel's Session End webhook Bearer credential from the same protected secret value. Confirm the alpha deployment has applied migration `20261230130000_yazhini_session_end_reports` before enabling the webhook. Keep `YAZHINI_LIVE_CALLS_ENABLED=false`, `YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED=false`, and `YAZHINI_OTP_DELIVERY_ENABLED=false` during synthetic callback validation.
+
 Validation steps: confirm the alpha URL setting above; test each fixture in the Draft agent and record Exotel's validation text; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
 
 ## Exotel HTTP tools

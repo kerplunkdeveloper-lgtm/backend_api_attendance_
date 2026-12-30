@@ -223,7 +223,7 @@ async function listCalls(user, { limit = 100 } = {}, db = prisma) {
     return await db.yazhiniCall.findMany({
       where: { organizationId: user.organizationId },
       orderBy: { createdAt: "desc" }, take: safeLimit,
-      select: { id: true, employeeId: true, purpose: true, status: true, outcomeCode: true, capturedReason: true, startedAt: true, endedAt: true, createdAt: true, updatedAt: true, employee: { select: { firstName: true, lastName: true, employeeCode: true } } },
+      select: { id: true, employeeId: true, purpose: true, status: true, outcomeCode: true, capturedReason: true, hrQueryCategory: true, resolutionStatus: true, reportedVerificationStatus: true, hrEscalation: true, conversationLanguage: true, callSummary: true, startedAt: true, endedAt: true, createdAt: true, updatedAt: true, employee: { select: { firstName: true, lastName: true, employeeCode: true } } },
     });
   } catch (error) {
     if (error?.code === "P2021") {
@@ -257,6 +257,83 @@ function verifyExotelSessionWebhookToken(presented, expected = process.env.YAZHI
   return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function verifyExotelSessionEndWebhookToken(presented, expected = process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN) {
+  const a = Buffer.from(String(expected || ""));
+  const b = Buffer.from(String(presented || ""));
+  return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const SESSION_END_OUTPUTS = new Set(["hr_query_category", "resolution_status", "verification_status", "hr_escalation", "conversation_language", "call_summary"]);
+function safeOutputText(value, maxLength) {
+  if (typeof value !== "string") return undefined;
+  const safe = value.normalize("NFKC").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/<[^>]*>/g, " ")
+    .replace(/\bBearer\s+\S+/gi, "[redacted]").replace(/\b(?:password|passcode|otp|token|secret|api[_ -]?key)\s*[:=]?\s*\S+/gi, "[redacted]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted email]").replace(/\+?\b\d[\d\s().-]{7,}\d\b/g, "[redacted number]")
+    .replace(/\s+/g, " ").trim().slice(0, maxLength);
+  return safe || undefined;
+}
+
+function structuredOutputs(event) {
+  let source = event?.structured_outputs;
+  if (source === undefined && Array.isArray(event?.events)) {
+    const item = event.events.find((entry) => entry?.event_type === "structured_outputs");
+    source = item?.event_data?.structured_outputs ?? item?.event_data;
+  }
+  if (Array.isArray(source)) source = Object.fromEntries(source.filter((item) => item && typeof item.name === "string").map((item) => [item.name, item.value]));
+  if (!source || typeof source !== "object" || Array.isArray(source)) return {};
+  const result = {};
+  const names = { hr_query_category: "hrQueryCategory", resolution_status: "resolutionStatus", verification_status: "reportedVerificationStatus", conversation_language: "conversationLanguage", call_summary: "callSummary" };
+  for (const name of SESSION_END_OUTPUTS) {
+    if (!Object.hasOwn(source, name)) continue;
+    const value = source[name];
+    if (name === "hr_escalation") {
+      if (typeof value === "boolean") result.hrEscalation = value;
+      else if (value === "true" || value === "false") result.hrEscalation = value === "true";
+    } else {
+      const text = safeOutputText(value, name === "call_summary" ? 1000 : (name === "conversation_language" ? 40 : 80));
+      if (text !== undefined) result[names[name]] = text;
+    }
+  }
+  return result;
+}
+
+async function captureExotelSessionEnd(event, presentedToken, db = prisma, now = new Date()) {
+  if (!verifyExotelSessionEndWebhookToken(presentedToken)) { const error = new Error("Invalid Exotel Session End credentials."); error.statusCode = 401; throw error; }
+  const callSid = String(event?.external_id || event?.metadata?.call_sid || "").trim();
+  const metadataSid = String(event?.metadata?.call_sid || "").trim();
+  const sessionId = String(event?.session_id || "").trim();
+  const conversationId = String(event?.conversation_id || "").trim();
+  if (event?.session_state !== "session_end" || !callSid || callSid.length > 128 || !sessionId || sessionId.length > 128 || (metadataSid && metadataSid !== callSid) || (conversationId && conversationId.length > 128)) {
+    const error = new Error("Invalid or uncorrelated Exotel Session End event."); error.statusCode = 400; throw error;
+  }
+  const matches = await db.yazhiniCall.findMany({
+    where: { OR: [{ providerCallSid: callSid }, { providerSessionId: sessionId }] },
+    select: { id: true, organizationId: true, providerCallSid: true, providerSessionId: true, providerConversationId: true, sessionEndEventAt: true, sessionEndFingerprint: true }, take: 3,
+  });
+  if (matches.length !== 1 || matches[0].providerCallSid !== callSid || matches[0].providerSessionId !== sessionId || (conversationId && matches[0].providerConversationId !== conversationId)) {
+    const error = new Error("Exotel Session End does not match one authorized Clocked call."); error.statusCode = matches.length > 1 ? 409 : 404; throw error;
+  }
+  const call = matches[0];
+  const eventAt = event?.end_time ? new Date(event.end_time) : new Date(now);
+  if (!Number.isFinite(eventAt.getTime())) { const error = new Error("Invalid Exotel Session End timestamp."); error.statusCode = 400; throw error; }
+  const outputs = structuredOutputs(event);
+  const fingerprint = crypto.createHash("sha256").update(JSON.stringify({ callSid, sessionId, conversationId, eventAt: eventAt.toISOString(), outputs })).digest("hex");
+  if (call.sessionEndEventAt && (!event?.end_time || new Date(call.sessionEndEventAt).getTime() >= eventAt.getTime())) {
+    if (event?.end_time && new Date(call.sessionEndEventAt).getTime() === eventAt.getTime() && call.sessionEndFingerprint && call.sessionEndFingerprint !== fingerprint) { const error = new Error("Conflicting Exotel Session End event."); error.statusCode = 409; throw error; }
+    return { accepted: true, duplicate: true };
+  }
+  const updated = await db.yazhiniCall.updateMany({
+    where: { id: call.id, organizationId: call.organizationId, providerCallSid: callSid, providerSessionId: sessionId, ...(conversationId ? { providerConversationId: conversationId } : {}), OR: [{ sessionEndEventAt: null }, { sessionEndEventAt: { lt: eventAt } }] },
+    data: { status: "COMPLETED", endedAt: eventAt, sessionEndEventAt: eventAt, sessionEndFingerprint: fingerprint, ...outputs },
+  });
+  if (updated.count !== 1) {
+    const latest = await db.yazhiniCall.findFirst({ where: { id: call.id }, select: { sessionEndEventAt: true } });
+    if (latest?.sessionEndEventAt && new Date(latest.sessionEndEventAt) >= eventAt) return { accepted: true, duplicate: true };
+    const error = new Error("Exotel Session End update could not be applied safely."); error.statusCode = 409; throw error;
+  }
+  return { accepted: true, duplicate: false, captured: Object.keys(outputs).length };
+}
+
 async function createExotelSessionStartResponse(event, presentedToken, db = prisma) {
   if (!verifyExotelSessionWebhookToken(presentedToken)) {
     const error = new Error("Invalid Exotel session webhook credentials.");
@@ -282,6 +359,7 @@ async function createExotelSessionStartResponse(event, presentedToken, db = pris
     data: {
       status: "IN_PROGRESS",
       startedAt: new Date(),
+      ...(event?.session_id ? { providerSessionId: String(event.session_id).slice(0, 128) } : {}),
       ...(event?.conversation_id ? { providerConversationId: String(event.conversation_id).slice(0, 128) } : {}),
     },
   });
@@ -349,4 +427,4 @@ async function getCallContext(input, presentedSecret, db = prisma) {
   return result;
 }
 
-module.exports = { PURPOSES, getStatus, initiateCall, listCalls, listEligibleEmployees, createExotelProvider, verifyExotelCallbackToken, verifyExotelSessionWebhookToken, createExotelSessionStartResponse, processExotelStatus, captureToolOutcome, getCallContext, buildEmployeeQuery, buildCallRecord, buildDialedCallUpdate, buildExotelRequest, readExotelResponse, setProviderForTests, resetProviderForTests, ALLOWED_STATUSES };
+module.exports = { PURPOSES, getStatus, initiateCall, listCalls, listEligibleEmployees, createExotelProvider, verifyExotelCallbackToken, verifyExotelSessionWebhookToken, verifyExotelSessionEndWebhookToken, createExotelSessionStartResponse, captureExotelSessionEnd, processExotelStatus, captureToolOutcome, getCallContext, buildEmployeeQuery, buildCallRecord, buildDialedCallUpdate, buildExotelRequest, readExotelResponse, setProviderForTests, resetProviderForTests, ALLOWED_STATUSES };

@@ -111,6 +111,20 @@ module.exports = {
       return res.status(500).json({ http_code: 500, method: "POST", request_id: randomUUID(), response: { http_code: 500, data: null, error_data: { message: "Session setup is temporarily unavailable." } } });
     }
   },
+  async yazhiniSessionEnd(req, res) {
+    const authorization = String(req.headers.authorization || "");
+    const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+    const requestId = randomUUID();
+    try {
+      const data = await yazhini.captureExotelSessionEnd(req.body, token);
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: requestId, response: { http_code: 200, data } });
+    } catch (error) {
+      const statusCode = [400, 401, 404, 409].includes(error?.statusCode) ? error.statusCode : 500;
+      if (statusCode === 500) logger.error("ai.yazhini_session_end_failed", { requestId: req.requestId, error });
+      const message = statusCode === 401 ? "Invalid Session End credentials." : statusCode === 500 ? "Session reporting is temporarily unavailable." : error.message;
+      return res.status(statusCode).json({ http_code: statusCode, method: "POST", request_id: requestId, response: { http_code: statusCode, data: null, error_data: { message } } });
+    }
+  },
   async yazhiniWebhook(req, res) {
     if (!yazhini.verifyExotelCallbackToken(req.query.token)) return res.status(401).json({ success: false, message: "Invalid provider callback token." });
     try {

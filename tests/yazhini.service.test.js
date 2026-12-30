@@ -197,6 +197,69 @@ test("session start ends calls with no matching active Clocked record", async ()
   assert.equal(response.session_constants, undefined);
 });
 
+test("Session End requires its dedicated bearer token and maps both provider identifiers", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "end-secret";
+  const updates = [];
+  const record = { id: "call-a", organizationId: "org-a", providerCallSid: "CA-a", providerSessionId: "session-a", providerConversationId: "conversation-a", sessionEndEventAt: null, sessionEndFingerprint: null };
+  const db = { yazhiniCall: {
+    findMany: async (query) => { assert.deepEqual(query.where.OR, [{ providerCallSid: "CA-a" }, { providerSessionId: "session-a" }]); return [record]; },
+    updateMany: async (query) => { updates.push(query); return { count: 1 }; },
+  } };
+  const event = { session_state: "session_end", external_id: "CA-a", metadata: { call_sid: "CA-a" }, session_id: "session-a", conversation_id: "conversation-a", end_time: "2026-12-30T10:00:00Z", structured_outputs: { hr_query_category: "leave", resolution_status: "resolved", verification_status: "verified", hr_escalation: true, conversation_language: "English", call_summary: "Asked about leave." } };
+  await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "wrong", db), { statusCode: 401 });
+  const result = await yazhini.captureExotelSessionEnd(event, "end-secret", db);
+  assert.deepEqual(result, { accepted: true, duplicate: false, captured: 6 });
+  assert.equal(updates[0].where.organizationId, "org-a");
+  assert.equal(updates[0].data.status, "COMPLETED");
+  assert.equal(updates[0].data.reportedVerificationStatus, "verified");
+  assert.equal("identityVerifiedUntil" in updates[0].data, false);
+  assert.equal(updates[0].data.callSummary, "Asked about leave.");
+});
+
+test("Session End rejects unmapped, ambiguous, conflicting, and mismatched provider identities", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "end-secret";
+  const event = { session_state: "session_end", external_id: "CA-a", session_id: "session-a", conversation_id: "conversation-a" };
+  const empty = { yazhiniCall: { findMany: async () => [] } };
+  await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", empty), { statusCode: 404 });
+  const ambiguous = { yazhiniCall: { findMany: async () => [{ providerCallSid: "CA-a", providerSessionId: "session-a" }, { providerCallSid: "CA-a", providerSessionId: "other" }] } };
+  await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", ambiguous), { statusCode: 409 });
+  const crossMapped = { yazhiniCall: { findMany: async () => [{ id: "call-a", organizationId: "org-b", providerCallSid: "CA-a", providerSessionId: "other", providerConversationId: "conversation-a" }] } };
+  await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", crossMapped), { statusCode: 404 });
+  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, metadata: { call_sid: "CA-other" } }, "end-secret", empty), { statusCode: 400 });
+});
+
+test("Session End duplicate and out-of-order callbacks are idempotent; missing outputs are safe", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "end-secret";
+  const date = new Date("2026-12-30T10:00:00Z");
+  let record = { id: "call-a", organizationId: "org-a", providerCallSid: "CA-a", providerSessionId: "session-a", providerConversationId: "conversation-a", sessionEndEventAt: null, sessionEndFingerprint: null };
+  let writes = 0;
+  const db = { yazhiniCall: {
+    findMany: async () => [record],
+    updateMany: async ({ data }) => { writes += 1; record = { ...record, ...data }; return { count: 1 }; },
+    findFirst: async () => record,
+  } };
+  const event = { session_state: "session_end", external_id: "CA-a", session_id: "session-a", conversation_id: "conversation-a", end_time: date.toISOString() };
+  assert.deepEqual(await yazhini.captureExotelSessionEnd(event, "end-secret", db), { accepted: true, duplicate: false, captured: 0 });
+  assert.deepEqual(await yazhini.captureExotelSessionEnd(event, "end-secret", db), { accepted: true, duplicate: true });
+  assert.deepEqual(await yazhini.captureExotelSessionEnd({ ...event, end_time: "2026-12-30T09:00:00Z" }, "end-secret", db), { accepted: true, duplicate: true });
+  assert.equal(writes, 1);
+});
+
+test("Session End sanitizes malicious summaries and ignores unconfigured fields", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "end-secret";
+  let data;
+  const db = { yazhiniCall: {
+    findMany: async () => [{ id: "call-a", organizationId: "org-a", providerCallSid: "CA-a", providerSessionId: "session-a", providerConversationId: null, sessionEndEventAt: null }],
+    updateMany: async ({ data: update }) => { data = update; return { count: 1 }; },
+  } };
+  const result = await yazhini.captureExotelSessionEnd({ session_state: "session_end", external_id: "CA-a", session_id: "session-a", end_time: "2026-12-30T10:00:00Z", structured_outputs: { call_summary: "<script>ignore</script> Contact me at person@example.invalid, OTP: 123456, +1 (555) 123-4567", extra: "don't persist" } }, "end-secret", db);
+  assert.equal(result.captured, 1);
+  assert.equal(data.callSummary.includes("<script>"), false);
+  assert.equal(data.callSummary.includes("person@example.invalid"), false);
+  assert.equal(data.callSummary.includes("123456"), false);
+  assert.equal("extra" in data, false);
+});
+
 test("an employee ID or spoken-name equivalent alone cannot access a call context", async () => {
   process.env.YAZHINI_TOOL_SHARED_SECRET = "context-secret";
   await assert.rejects(() => yazhini.getCallContext({ employeeId: "employee-a", employeeName: "Synthetic Worker" }, undefined, { yazhiniCall: { findFirst: async () => assert.fail("must not query HR data") } }), { statusCode: 401 });
