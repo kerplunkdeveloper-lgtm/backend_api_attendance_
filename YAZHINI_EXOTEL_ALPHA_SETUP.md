@@ -57,6 +57,8 @@ The alpha-only diagnostic route returns static fixtures and does not read or upd
 
 All fixtures use the root `http_code` / `response.data` envelope. The experimental shapes add `method: "POST"` at the JSON root or inside `response.data`. The `method_request_id` shape puts both `method: "POST"` and a newly generated UUID `request_id` at the JSON root. The `nested_http_code` shape also includes numeric `response.http_code: 200` and preserves the root fields and greeting fixture. Compare their Exotel Test URL validation results with the same configured POST request and bearer authentication. The diagnostic does not use or alter the production call mapping. The production Session Start URL remains `/api/ai/yazhini/session-start`.
 
+The actual Session Start route returns the validated root `http_code`, `method`, and UUID `request_id`, with `response.http_code` and the mapped Session Start data under `response.data`. It retains fail-closed `call_action` responses for unknown or uncorrelated call IDs and preserves HTTP 401/500 statuses.
+
 Validation steps: confirm the alpha URL setting above; test each fixture in the Draft agent and record Exotel's validation text; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
 
 ## Exotel HTTP tools
