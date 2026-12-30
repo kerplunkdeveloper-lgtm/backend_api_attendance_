@@ -138,6 +138,7 @@ const post = (route, body, secret, extraHeaders = {}) => new Promise((resolve, r
 const CONTEXT = "/api/ai/yazhini/tool-context";
 const OUTCOME = "/api/ai/yazhini/tool-outcome";
 const SESSION_START = "/api/ai/yazhini/session-start";
+const SESSION_END = "/api/ai/yazhini/session-end";
 const SESSION_START_DIAGNOSTIC = "/api/ai/yazhini/session-start-diagnostic";
 const TOOL_ROUTES = [
   ["/api/ai/yazhini/tool-identity-status", (callId) => ({ callId })],
@@ -182,6 +183,17 @@ test("session-start route rejects requests without its server-only bearer secret
   assert.equal(response.status, 401);
   assert.equal(response.body.http_code, 401);
   assert.equal(response.body.response.http_code, 401);
+});
+
+test("Session End route enforces its dedicated bearer token before database access", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "synthetic-end-token";
+  const body = { session_state: "session_end", external_id: "CA-synthetic", session_id: "session-synthetic" };
+  for (const authorization of [undefined, "Bearer wrong"]) {
+    const result = await post(SESSION_END, body, undefined, authorization ? { authorization } : {});
+    assert.equal(result.status, 401);
+    assert.equal(result.body.http_code, 401);
+    assert.equal(result.body.response.http_code, 401);
+  }
 });
 
 test("real Session Start route maps a synthetic active call into the validated response envelope", async (t) => {

@@ -183,3 +183,18 @@ test("session-start controller preserves its fail-closed HTTP 500 response", asy
   assert.equal(res.body.response.data, null);
   assert.equal(res.body.response.error_data.message, "Session setup is temporarily unavailable.");
 });
+
+test("Session End controller forwards bearer credentials and returns the established envelope", async (t) => {
+  const event = { session_state: "session_end", external_id: "CA-synthetic", session_id: "session-synthetic" };
+  let args;
+  t.mock.method(yazhini, "captureExotelSessionEnd", async (...values) => { args = values; return { accepted: true, duplicate: false, captured: 2 }; });
+  const res = response();
+  await controller.yazhiniSessionEnd({ body: event, headers: { authorization: "Bearer end-secret" } }, res);
+  assert.deepEqual(args.slice(0, 2), [event, "end-secret"]);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.http_code, 200);
+  assert.equal(res.body.method, "POST");
+  assert.match(res.body.request_id, /^[0-9a-f-]{36}$/i);
+  assert.equal(res.body.response.http_code, 200);
+  assert.deepEqual(res.body.response.data, { accepted: true, duplicate: false, captured: 2 });
+});

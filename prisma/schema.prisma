@@ -1028,6 +1028,7 @@ model YazhiniCall {
   employeeConsentAckAt   DateTime
   employeeConsentAckBy   String
   providerConversationId String?  @unique
+  providerSessionId     String?  @unique
   providerCallSid        String?  @unique
   outcomeCode            String?
   capturedReason         String?  @db.VarChar(500)
@@ -1041,6 +1042,14 @@ model YazhiniCall {
   identityOtpConsumedAt  DateTime?
   startedAt              DateTime?
   endedAt                DateTime?
+  sessionEndEventAt      DateTime?
+  sessionEndFingerprint  String?  @db.VarChar(64)
+  hrQueryCategory        String?  @db.VarChar(80)
+  resolutionStatus       String?  @db.VarChar(80)
+  reportedVerificationStatus String? @db.VarChar(80)
+  hrEscalation           Boolean?
+  conversationLanguage   String?  @db.VarChar(40)
+  callSummary             String?  @db.VarChar(1000)
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
