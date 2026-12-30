@@ -1,3 +1,4 @@
+const { randomUUID } = require("node:crypto");
 const service = require("../services/ai.service");
 const { sendControllerError, isUnexpectedServerError } = require("../utils/controllerError");
 const logger = require("../utils/logger");
@@ -81,6 +82,9 @@ module.exports = {
     }
     if (shape === "method_in_data") {
       return res.status(200).json({ http_code: 200, response: { data: { method: "POST", greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
+    if (shape === "method_request_id") {
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
     }
     return res.status(400).json({ http_code: 400, response: { data: null, error_data: { message: "Unsupported diagnostic response shape." } } });
   },
