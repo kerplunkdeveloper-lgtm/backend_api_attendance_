@@ -220,9 +220,18 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
   const secondMethodRequestId = await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, headers);
   assert.notEqual(secondMethodRequestId.body.request_id, methodRequestId.body.request_id);
 
+  const nestedHttpCode = await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, headers);
+  assert.equal(nestedHttpCode.status, 200);
+  assert.equal(nestedHttpCode.body.http_code, 200);
+  assert.equal(nestedHttpCode.body.method, "POST");
+  assert.match(nestedHttpCode.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(nestedHttpCode.body.response.http_code, 200);
+  assert.equal(typeof nestedHttpCode.body.response.data.greeting_message.text, "string");
+
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
 
   const denied = await post(SESSION_START_DIAGNOSTIC, {}, undefined, { authorization: "Bearer wrong" });
   assert.equal(denied.status, 401);
@@ -233,6 +242,7 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, headers)).status, 404);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, headers)).status, 404);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, headers)).status, 404);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, headers)).status, 404);
 });
 
 test("an unconfigured server secret rejects every request", async (t) => {

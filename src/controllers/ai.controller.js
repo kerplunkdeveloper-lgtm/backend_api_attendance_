@@ -86,6 +86,9 @@ module.exports = {
     if (shape === "method_request_id") {
       return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
     }
+    if (shape === "nested_http_code") {
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { http_code: 200, data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
     return res.status(400).json({ http_code: 400, response: { data: null, error_data: { message: "Unsupported diagnostic response shape." } } });
   },
   yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
