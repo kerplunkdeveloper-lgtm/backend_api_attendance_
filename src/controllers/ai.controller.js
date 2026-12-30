@@ -54,12 +54,12 @@ module.exports = {
   yazhiniStatus: wrap(() => yazhini.getStatus()),
   async yazhiniSessionStartDiagnostic(req, res) {
     // This fixture is intentionally detached from call lookup and state updates.
-    // Both explicit alpha opt-in and the known alpha API hostname are required.
+    // Pin it to the known alpha host so no runtime flag or production hostname can expose it.
     let alphaHost = false;
     try {
       alphaHost = new URL(String(process.env.BACKEND_PUBLIC_URL || "")).hostname === "api-alpha.goclocked.com";
     } catch { /* A missing or malformed URL keeps this endpoint closed. */ }
-    if (process.env.YAZHINI_EXOTEL_DIAGNOSTIC_ENABLED !== "true" || !alphaHost) {
+    if (!alphaHost) {
       return res.status(404).json({ http_code: 404, response: { data: null, error_data: { message: "Not found." } } });
     }
 
@@ -75,6 +75,12 @@ module.exports = {
     }
     if (shape === "call_action") {
       return res.status(200).json({ http_code: 200, response: { data: { call_action: { type: "end", announcement: "This is the Exotel Session Start diagnostic." } } } });
+    }
+    if (shape === "method_top_level") {
+      return res.status(200).json({ http_code: 200, method: "POST", response: { data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
+    if (shape === "method_in_data") {
+      return res.status(200).json({ http_code: 200, response: { data: { method: "POST", greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
     }
     return res.status(400).json({ http_code: 400, response: { data: null, error_data: { message: "Unsupported diagnostic response shape." } } });
   },
