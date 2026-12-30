@@ -48,12 +48,14 @@ The alpha-only diagnostic route returns static fixtures and does not read or upd
 
 - Greeting fixture: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=greeting_message`
 - Comparison fixture: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=call_action`
+- Method at JSON root: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=method_top_level`
+- Method inside `response.data`: `POST https://api-alpha.goclocked.com/api/ai/yazhini/session-start-diagnostic?shape=method_in_data`
 - Header: `Authorization: Bearer <YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN>`
 - Body: any JSON object, for example `{}`
 
-Both fixtures use the documented `http_code` / `response.data` envelope. Exotel's current docs show both `greeting_message: { text: ... }` and `call_action: { type: "end" | "transfer", announcement?: ... }` as supported Session Start fields. Neither example uses a `method` field, so the reported “method is missing or not a string” error is not explained by either documented response field alone. Compare both validation results with the same POST method, bearer authentication, and request settings; if both fail identically, inspect the webhook's configured HTTP method and any `webhook_config` override values. The diagnostic does not use or alter the production call mapping. The production Session Start URL remains `/api/ai/yazhini/session-start`.
+All four fixtures use the `http_code` / `response.data` envelope. The two experimental shapes add `method: "POST"` at the JSON root or inside `response.data`, respectively. Compare their Exotel Test URL validation results with the same configured POST request and bearer authentication. The diagnostic does not use or alter the production call mapping. The production Session Start URL remains `/api/ai/yazhini/session-start`.
 
-Validation steps: confirm the alpha URL setting above; configure the greeting URL in the Draft agent and run Exotel's webhook validation; record the HTTP status and validation text; repeat with only `shape=call_action` changed; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
+Validation steps: confirm the alpha URL setting above; test each fixture in the Draft agent and record Exotel's validation text; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
 
 ## Exotel HTTP tools
 

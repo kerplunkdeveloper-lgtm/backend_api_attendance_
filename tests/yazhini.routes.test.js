@@ -199,12 +199,29 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
     announcement: "This is the Exotel Session Start diagnostic.",
   });
 
+  const methodTopLevel = await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, headers);
+  assert.equal(methodTopLevel.status, 200);
+  assert.equal(methodTopLevel.body.method, "POST");
+  assert.equal(typeof methodTopLevel.body.response.data.greeting_message.text, "string");
+  assert.equal("method" in methodTopLevel.body.response.data, false);
+
+  const methodInData = await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, headers);
+  assert.equal(methodInData.status, 200);
+  assert.equal(methodInData.body.response.data.method, "POST");
+  assert.equal("method" in methodInData.body, false);
+  assert.equal(typeof methodInData.body.response.data.greeting_message.text, "string");
+
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
+
   const denied = await post(SESSION_START_DIAGNOSTIC, {}, undefined, { authorization: "Bearer wrong" });
   assert.equal(denied.status, 401);
 
   process.env.BACKEND_PUBLIC_URL = "https://api.goclocked.com";
   const closed = await post(SESSION_START_DIAGNOSTIC, {}, undefined, headers);
   assert.equal(closed.status, 404);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, headers)).status, 404);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, headers)).status, 404);
 });
 
 test("an unconfigured server secret rejects every request", async (t) => {
