@@ -150,7 +150,11 @@ test("session-start controller forwards the bearer token and returns Exotel sess
   await controller.yazhiniSessionStart({ body: event, headers: { authorization: "Bearer session-secret" } }, res);
   assert.deepEqual(received, [[event, "session-secret"]]);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body, { http_code: 200, response: { data: { session_constants: { clocked_call_id: "call-synthetic" } } } });
+  assert.equal(res.body.http_code, 200);
+  assert.equal(res.body.method, "POST");
+  assert.match(res.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(res.body.response.http_code, 200);
+  assert.deepEqual(res.body.response.data, { session_constants: { clocked_call_id: "call-synthetic" } });
 });
 
 test("session-start controller returns the documented error envelope for a bad token", async (t) => {
@@ -161,5 +165,21 @@ test("session-start controller returns the documented error envelope for a bad t
   await controller.yazhiniSessionStart({ body: {}, headers: { authorization: "Bearer wrong" } }, res);
   assert.equal(res.statusCode, 401);
   assert.equal(res.body.http_code, 401);
+  assert.equal(res.body.method, "POST");
+  assert.match(res.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(res.body.response.http_code, 401);
   assert.equal(res.body.response.data, null);
+});
+
+test("session-start controller preserves its fail-closed HTTP 500 response", async (t) => {
+  t.mock.method(yazhini, "createExotelSessionStartResponse", async () => { throw new Error("synthetic failure"); });
+  const res = response();
+  await controller.yazhiniSessionStart({ body: {}, headers: { authorization: "Bearer session-secret" }, requestId: "synthetic-request" }, res);
+  assert.equal(res.statusCode, 500);
+  assert.equal(res.body.http_code, 500);
+  assert.equal(res.body.method, "POST");
+  assert.match(res.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(res.body.response.http_code, 500);
+  assert.equal(res.body.response.data, null);
+  assert.equal(res.body.response.error_data.message, "Session setup is temporarily unavailable.");
 });

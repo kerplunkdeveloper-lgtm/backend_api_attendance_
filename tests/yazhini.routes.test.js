@@ -26,6 +26,7 @@ process.env.DATABASE_URL = "postgresql://synthetic:synthetic@db.invalid:5432/syn
 process.env.YAZHINI_TOOL_SHARED_SECRET = SECRET;
 
 const violations = [];
+let sessionStartFixture = null;
 const forbid = (what) => {
   violations.push(what);
   throw new Error(`Isolation violation: ${what}`);
@@ -67,7 +68,17 @@ const database = new Proxy({}, {
   get: (_, model) => {
     if (model === "then") return undefined;
     return new Proxy({}, {
-      get: (__, method) => () => forbid(`database access ${String(model)}.${String(method)}`),
+      get: (__, method) => {
+        if (model === "yazhiniCall" && sessionStartFixture && method === "findFirst") {
+          return async ({ where }) => where?.providerCallSid === sessionStartFixture.sid
+            && where?.status?.in?.includes("IN_PROGRESS") ? { id: sessionStartFixture.callId } : null;
+        }
+        if (model === "yazhiniCall" && sessionStartFixture && method === "updateMany") {
+          return async ({ where }) => where?.id === sessionStartFixture.callId
+            && where?.status?.in?.includes("IN_PROGRESS") && !sessionStartFixture.updateFails ? { count: 1 } : { count: 0 };
+        }
+        return () => forbid(`database access ${String(model)}.${String(method)}`);
+      },
     });
   },
 });
@@ -170,6 +181,41 @@ test("session-start route rejects requests without its server-only bearer secret
   const response = await post(SESSION_START, { external_id: "synthetic-sid" }, undefined, { authorization: "Bearer wrong" });
   assert.equal(response.status, 401);
   assert.equal(response.body.http_code, 401);
+  assert.equal(response.body.response.http_code, 401);
+});
+
+test("real Session Start route maps a synthetic active call into the validated response envelope", async (t) => {
+  const previous = process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN;
+  t.after(() => {
+    sessionStartFixture = null;
+    previous === undefined ? delete process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN : process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = previous;
+  });
+  process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "synthetic-session-token";
+  sessionStartFixture = { sid: "synthetic-exotel-sid", callId: "mapped-synthetic-clocked-call" };
+
+  const result = await post(SESSION_START, { external_id: "synthetic-exotel-sid", conversation_id: "synthetic-conversation" }, undefined, { authorization: "Bearer synthetic-session-token" });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.http_code, 200);
+  assert.equal(result.body.method, "POST");
+  assert.match(result.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(result.body.response.http_code, 200);
+  assert.deepEqual(result.body.response.data, { session_constants: { clocked_call_id: "mapped-synthetic-clocked-call" } });
+});
+
+test("real Session Start route fails closed for an unmapped synthetic SID", async (t) => {
+  const previous = process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN;
+  t.after(() => {
+    sessionStartFixture = null;
+    previous === undefined ? delete process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN : process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = previous;
+  });
+  process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "synthetic-session-token";
+  sessionStartFixture = { sid: "another-synthetic-sid", callId: "mapped-synthetic-clocked-call" };
+
+  const result = await post(SESSION_START, { external_id: "unmapped-synthetic-sid" }, undefined, { authorization: "Bearer synthetic-session-token" });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.response.http_code, 200);
+  assert.deepEqual(result.body.response.data.call_action, { type: "end", announcement: "This Clocked support call is unavailable right now." });
+  assert.equal(result.body.response.data.session_constants, undefined);
 });
 
 test("alpha diagnostic returns authenticated static Session Start response fixtures", async (t) => {
@@ -211,8 +257,27 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
   assert.equal("method" in methodInData.body, false);
   assert.equal(typeof methodInData.body.response.data.greeting_message.text, "string");
 
+  const methodRequestId = await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, headers);
+  assert.equal(methodRequestId.status, 200);
+  assert.equal(methodRequestId.body.http_code, 200);
+  assert.equal(methodRequestId.body.method, "POST");
+  assert.match(methodRequestId.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(typeof methodRequestId.body.response.data.greeting_message.text, "string");
+  const secondMethodRequestId = await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, headers);
+  assert.notEqual(secondMethodRequestId.body.request_id, methodRequestId.body.request_id);
+
+  const nestedHttpCode = await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, headers);
+  assert.equal(nestedHttpCode.status, 200);
+  assert.equal(nestedHttpCode.body.http_code, 200);
+  assert.equal(nestedHttpCode.body.method, "POST");
+  assert.match(nestedHttpCode.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(nestedHttpCode.body.response.http_code, 200);
+  assert.equal(typeof nestedHttpCode.body.response.data.greeting_message.text, "string");
+
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, { authorization: "Bearer wrong" })).status, 401);
 
   const denied = await post(SESSION_START_DIAGNOSTIC, {}, undefined, { authorization: "Bearer wrong" });
   assert.equal(denied.status, 401);
@@ -222,6 +287,8 @@ test("alpha diagnostic returns authenticated static Session Start response fixtu
   assert.equal(closed.status, 404);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_top_level`, {}, undefined, headers)).status, 404);
   assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_in_data`, {}, undefined, headers)).status, 404);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=method_request_id`, {}, undefined, headers)).status, 404);
+  assert.equal((await post(`${SESSION_START_DIAGNOSTIC}?shape=nested_http_code`, {}, undefined, headers)).status, 404);
 });
 
 test("an unconfigured server secret rejects every request", async (t) => {

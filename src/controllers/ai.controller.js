@@ -1,3 +1,4 @@
+const { randomUUID } = require("node:crypto");
 const service = require("../services/ai.service");
 const { sendControllerError, isUnexpectedServerError } = require("../utils/controllerError");
 const logger = require("../utils/logger");
@@ -82,6 +83,12 @@ module.exports = {
     if (shape === "method_in_data") {
       return res.status(200).json({ http_code: 200, response: { data: { method: "POST", greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
     }
+    if (shape === "method_request_id") {
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
+    if (shape === "nested_http_code") {
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { http_code: 200, data: { greeting_message: { text: "Hello. This is the Exotel Session Start diagnostic." } } } });
+    }
     return res.status(400).json({ http_code: 400, response: { data: null, error_data: { message: "Unsupported diagnostic response shape." } } });
   },
   yazhiniCalls: wrap((req) => yazhini.listCalls(req.user, req.query)),
@@ -95,13 +102,13 @@ module.exports = {
     const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
     try {
       const data = await yazhini.createExotelSessionStartResponse(req.body, token);
-      return res.status(200).json({ http_code: 200, response: { data } });
+      return res.status(200).json({ http_code: 200, method: "POST", request_id: randomUUID(), response: { http_code: 200, data } });
     } catch (error) {
       if (error?.statusCode === 401) {
-        return res.status(401).json({ http_code: 401, response: { data: null, error_data: { message: "Invalid session webhook credentials." } } });
+        return res.status(401).json({ http_code: 401, method: "POST", request_id: randomUUID(), response: { http_code: 401, data: null, error_data: { message: "Invalid session webhook credentials." } } });
       }
       logger.error("ai.yazhini_session_start_failed", { requestId: req.requestId, error });
-      return res.status(500).json({ http_code: 500, response: { data: null, error_data: { message: "Session setup is temporarily unavailable." } } });
+      return res.status(500).json({ http_code: 500, method: "POST", request_id: randomUUID(), response: { http_code: 500, data: null, error_data: { message: "Session setup is temporarily unavailable." } } });
     }
   },
   async yazhiniWebhook(req, res) {
