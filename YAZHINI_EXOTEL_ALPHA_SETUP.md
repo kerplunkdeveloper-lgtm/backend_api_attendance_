@@ -117,7 +117,22 @@ The employee enters the OTP only in an authenticated Clocked app session. The vo
 
 OTP delivery stays disabled until the Exotel account SID, approved sender ID, DLT entity/template, account cost approval, and backend secret values are installed. The code is stored only as a per-call HMAC, expires after five minutes, allows at most five guesses and three sends per call, enforces cooldown and employee rate limits, and is consumed on success. A successful verification authorizes the exact call for fifteen minutes. OTP input and request bodies must not be added to transcript or request-body logging.
 
-The authenticated Clocked web app now has a `/yazhini/verify` screen that lists only the signed-in employee's active calls, requests delivery to the registered mobile, and submits the code directly to the authenticated verify endpoint. The field clears after verification and the UI tells employees not to speak the code in the call. The native mobile app does not yet have a matching screen.
+The authenticated Clocked web app has a `/yazhini` employee verification screen, and the native app has a dedicated **Verify** tab. Both list only the signed-in employee's active calls, request delivery to the registered mobile, submit codes to the authenticated verify endpoint, clear the code after success or failure, and warn employees never to say it in the call. UI visibility does not enable live calling or OTP delivery; the backend still enforces both server flags.
+
+The HR call-history detail and CSV expose the six structured Session End report fields: HR query category, resolution status, reported verification status, HR escalation, conversation language, and call summary. The reported verification status is explicitly reporting data and never grants Clocked authorization.
+
+### Synthetic Alpha verification and tool integration
+
+Run the controlled test manually on the Alpha host after deployment. It creates a synthetic tenant, employee and two call sessions; verifies one session through the real OTP state machine using an in-memory sender stub; tests all 11 HRMS tools against verified and unverified sessions; and removes only its synthetic records. The test does not send an SMS, call Exotel, or enable the OTP setting. The CI deployment workflow deliberately does not run this database-writing test until the first manual run and cleanup have been confirmed.
+
+```bash
+cd /var/www/backend_api_attendance_
+node scripts/test-yazhini-tools-alpha.js --expected-node-env=development --show-db-fingerprint
+# Independently confirm the displayed Alpha database host/name, then pass both exactly:
+node scripts/test-yazhini-tools-alpha.js --expected-node-env=development --expected-db-host=<confirmed-alpha-db-host> --expected-db-name=<confirmed-alpha-db-name>
+```
+
+The read-only fingerprint command displays only the database hostname and database name. The writing run requires those exact values as explicit confirmations and also checks the Alpha EC2 host, project directory, protected `.env` permissions, API host, environment mode, and disabled live-call, context-bridge and OTP-delivery flags. It authenticates tool requests against the running Alpha process without printing the shared secret.
 
 ## Manual dashboard and deployment steps
 
