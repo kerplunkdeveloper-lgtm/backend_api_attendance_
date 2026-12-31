@@ -27,7 +27,12 @@ if ((envStat.mode & 0o077) !== 0) throw new Error("Protected alpha environment f
 const dotenv = require("dotenv");
 const fileEnv = dotenv.parse(fs.readFileSync(envFile));
 for (const [key, value] of Object.entries(fileEnv)) if (process.env[key] === undefined) process.env[key] = value;
-if (String(process.env.NODE_ENV || "").toLowerCase() !== "production") fail("PM2 production environment was not loaded; refusing the test.");
+const configuredNodeEnv = String(fileEnv.NODE_ENV || "").trim().toLowerCase();
+const expectedNodeEnv = String(argValue("--expected-node-env") || "").trim().toLowerCase();
+if (!["development", "production"].includes(expectedNodeEnv)) fail("Explicitly pass --expected-node-env=development or --expected-node-env=production.");
+if (configuredNodeEnv !== expectedNodeEnv) fail("Protected environment file NODE_ENV does not match the explicitly confirmed mode.");
+const inheritedNodeEnv = String(process.env.NODE_ENV || "").trim().toLowerCase();
+if (inheritedNodeEnv && inheritedNodeEnv !== configuredNodeEnv) fail("Inherited NODE_ENV conflicts with the protected alpha environment file.");
 let publicUrl;
 try { publicUrl = new URL(String(process.env.BACKEND_PUBLIC_URL || "")); } catch { fail("BACKEND_PUBLIC_URL is missing or invalid."); }
 if (publicUrl.protocol !== "https:" || publicUrl.hostname !== EXPECTED_PUBLIC_HOST) fail("This process is not configured for the alpha API hostname.");
@@ -41,6 +46,7 @@ const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""))
 if (!databaseHost || !databaseName || /prod(?:uction)?/i.test(`${databaseHost}/${databaseName}`)) fail("The configured database fingerprint is unsafe for an alpha test.");
 
 if (args.includes("--show-db-fingerprint")) {
+  print(`CONFIRMED_NODE_ENV=${configuredNodeEnv}`);
   print(`ALPHA_DB_FINGERPRINT=${databaseHost}/${databaseName}`);
   print(`ALPHA_ENV_FILE=${envFile}`);
   print(`ALPHA_ENV_FILE_MODE=${(envStat.mode & 0o777).toString(8)}`);
