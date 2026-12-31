@@ -10,6 +10,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { URL } = require("node:url");
+const { expectedToolStatus, formatHttpStatusMismatch, buildCleanupPlan } = require("./yazhini-tools-alpha-helpers");
 
 const PROJECT = "/var/www/backend_api_attendance_";
 const EXPECTED_HOST = "ip-172-31-6-135";
@@ -76,7 +77,13 @@ async function deleteOwned(model, where, label) {
     await prisma[model].deleteMany({ where });
     const remaining = await prisma[model].count({ where });
     if (remaining !== 0) { cleanupFailed = true; out(`CLEANUP_WARNING=${label};remaining=${remaining}`); }
+    else out(`CLEANUP_CHECK=${label};remaining=0`);
   } catch { cleanupFailed = true; out(`CLEANUP_WARNING=${label};verification=failed`); }
+}
+function requireHttpStatus(toolName, phase, expected, actual) {
+  if (actual === expected) return;
+  out(formatHttpStatusMismatch(toolName, phase, expected, actual));
+  fail(`Unexpected HTTP status for ${toolName} during ${phase}.`);
 }
 
 async function main() {
@@ -156,14 +163,18 @@ async function main() {
     if (toolCalls.length !== 11) fail("The HRMS tool inventory does not contain exactly 11 entries.");
     const unverifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(callIdUnverified));
     const verifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(callId));
-    if (unverifiedStatus.status !== 200 || unverifiedStatus.data?.data?.verified !== false || verifiedStatus.status !== 200 || verifiedStatus.data?.data?.verified !== true) fail("Identity status did not distinguish synthetic verified and unverified call sessions.");
+    requireHttpStatus("identity_status", "unverified", 200, unverifiedStatus.status);
+    requireHttpStatus("identity_status", "verified", 200, verifiedStatus.status);
+    if (unverifiedStatus.data?.data?.verified !== false || verifiedStatus.data?.data?.verified !== true) fail("Identity status did not distinguish synthetic verified and unverified call sessions.");
     out("TOOL=identity_status;unverified=200-denied-state;verified=200-continue");
     for (const tool of toolCalls.slice(1)) {
       const denied = await request(tool.path, tool.body(callIdUnverified));
-      if (denied.status !== 403) fail(`Unverified synthetic call was not denied by ${tool.name}.`);
+      requireHttpStatus(tool.name, "unverified", 403, denied.status);
       const accepted = await request(tool.path, tool.body(callId));
-      if (accepted.status !== 200 || accepted.data?.success !== true) fail(`Verified synthetic call did not pass ${tool.name}.`);
-      out(`TOOL=${tool.name};unverified=403;verified=200`);
+      const expectedStatus = expectedToolStatus(tool.name);
+      requireHttpStatus(tool.name, "verified", expectedStatus, accepted.status);
+      if (accepted.data?.success !== true) fail(`Verified synthetic call did not pass ${tool.name}.`);
+      out(`TOOL=${tool.name};unverified=403;verified=${expectedStatus}`);
     }
     const persisted = await prisma.yazhiniCall.findMany({ where: { id: { in: [callId, callIdUnverified] }, organizationId }, select: { id: true, identityVerifiedAt: true, identityVerifiedUntil: true } });
     if (persisted.length !== 2 || !persisted.find((row) => row.id === callId)?.identityVerifiedAt || persisted.find((row) => row.id === callIdUnverified)?.identityVerifiedAt) fail("Synthetic OTP verification changed an unexpected call session.");
@@ -171,22 +182,25 @@ async function main() {
     out("TOOL_TESTS=passed;tools=11;synthetic_sessions=2");
   } finally {
     if (prisma) {
-      for (const call of created.calls.reverse()) await deleteOwned("yazhiniCall", { id: call.id, organizationId: call.organizationId }, "synthetic call");
-      if (created.user && created.organization) {
-        const auditWhere = { action: "LOGIN", entity: "AUTH", deviceId: auditMarker, createdAt: { gte: auditStart }, organizationId: created.organization.id, userId: created.user.id, entityId: created.user.id };
-        await new Promise((resolve) => setTimeout(resolve, 750));
-        for (let attempt = 0; attempt < 5; attempt += 1) {
-          await prisma.auditLog.deleteMany({ where: auditWhere }).catch(() => { cleanupFailed = true; });
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          const count = await prisma.auditLog.count({ where: auditWhere }).catch(() => null);
-          if (count === 0) break;
-          if (count === null) { cleanupFailed = true; break; }
-          if (attempt === 4) { cleanupFailed = true; out(`CLEANUP_WARNING=synthetic_login_audit;remaining=${count}`); }
+      const auditWhere = created.user && created.organization
+        ? { action: "LOGIN", entity: "AUTH", deviceId: auditMarker, createdAt: { gte: auditStart }, organizationId: created.organization.id, userId: created.user.id, entityId: created.user.id }
+        : null;
+      if (auditWhere) await new Promise((resolve) => setTimeout(resolve, 750));
+      for (const item of buildCleanupPlan(created, auditWhere)) {
+        if (item.model === "auditLog") {
+          let verified = false;
+          for (let attempt = 0; attempt < 5; attempt += 1) {
+            await prisma.auditLog.deleteMany({ where: item.where }).catch(() => { cleanupFailed = true; });
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const count = await prisma.auditLog.count({ where: item.where }).catch(() => null);
+            if (count === 0) { verified = true; break; }
+            if (count === null) { cleanupFailed = true; break; }
+            if (attempt === 4) { cleanupFailed = true; out(`CLEANUP_WARNING=${item.label};remaining=${count}`); }
+          }
+          if (verified) out(`CLEANUP_CHECK=${item.label};remaining=0`);
+        } else {
+          await deleteOwned(item.model, item.where, item.label);
         }
-        await deleteOwned("supportTicket", { organizationId: created.organization.id, requesterId: created.user.id, sourcePage: "Yazhini HR voice assistant" }, "synthetic support tickets");
-        if (created.employee) await deleteOwned("employee", { id: created.employee.id, organizationId: created.employee.organizationId, employeeCode: created.employee.employeeCode }, "synthetic employee");
-        if (created.user) await deleteOwned("user", { id: created.user.id, organizationId: created.organization.id, email: created.user.email }, "synthetic user");
-        if (created.organization) await deleteOwned("organization", { id: created.organization.id, name: created.organization.name }, "synthetic organization");
       }
       await prisma.$disconnect().catch(() => { cleanupFailed = true; out("CLEANUP_WARNING=database_disconnect"); });
     }
