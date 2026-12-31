@@ -14,7 +14,7 @@ const PROJECT = "/var/www/backend_api_attendance_";
 const EXPECTED_HOST = "ip-172-31-6-135";
 const EXPECTED_PUBLIC_HOST = "api-alpha.goclocked.com";
 const print = (message) => process.stdout.write(`${message}\n`);
-const fail = (message) => { throw new Error(message); };
+const fail = (message) => { const error = new Error(message); error.safeTestMessage = message; throw error; };
 const args = process.argv.slice(2);
 const argValue = (name) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
 
@@ -69,10 +69,10 @@ if (!String(process.env.ACCESS_TOKEN_SECRET || process.env.JWT_SECRET || "")) fa
 const port = Number(process.env.PORT || 5000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail("Invalid local API port.");
 const apiBase = `http://127.0.0.1:${port}`;
-const request = async (url, { method = "GET", body, bearer } = {}) => {
+const request = async (url, { method = "GET", body, bearer, extraHeaders = {} } = {}) => {
   const response = await fetch(url, {
     method,
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...extraHeaders },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(12000),
   });
@@ -85,8 +85,19 @@ const created = { orgA: null, orgB: null, userA: null, userB: null, employeeA: n
 let prisma;
 let cleanupFailed = false;
 const deleteOwned = async (model, where, label) => {
-  try { await prisma[model].deleteMany({ where }); }
-  catch { cleanupFailed = true; print(`CLEANUP_WARNING=${label}`); }
+  try {
+    const deleted = await prisma[model].deleteMany({ where });
+    const remaining = await prisma[model].count({ where });
+    if (remaining !== 0) {
+      cleanupFailed = true;
+      print(`CLEANUP_WARNING=${label};remaining=${remaining}`);
+    }
+    return deleted.count;
+  } catch {
+    cleanupFailed = true;
+    print(`CLEANUP_WARNING=${label};verification=failed`);
+    return 0;
+  }
 };
 
 async function main() {
@@ -109,6 +120,7 @@ async function main() {
   const sessionB = `SESSION-SYN-B-${suffix}`;
   const conversationA = `CONV-SYN-A-${suffix}`;
   const conversationB = `CONV-SYN-B-${suffix}`;
+  const auditDeviceMarker = `YAZHINI-SYNTHETIC-${suffix}`;
   const endTime = new Date(Date.now() - 1000).toISOString();
   const report = {
     hr_query_category: "synthetic_attendance_question",
@@ -118,6 +130,7 @@ async function main() {
     conversation_language: "English",
     call_summary: "Synthetic integration test only; no real employee or conversation.",
   };
+  let loginAuditWindowStart = null;
 
   try {
     const health = await request(`${apiBase}/api/health`);
@@ -159,8 +172,10 @@ async function main() {
     created.callB = { id: callBId, organizationId: orgBId, providerCallSid: sidB, providerSessionId: sessionB };
     await prisma.yazhiniCall.create({ data: baseCall(callBId, orgBId, employeeBId, userBId, sidB, sessionB, conversationB) });
 
-    const loginA = await request(`${apiBase}/api/auth/login`, { method: "POST", body: { email: emailA, password: passwordA, organizationId: orgAId, client: "web" } });
-    const loginB = await request(`${apiBase}/api/auth/login`, { method: "POST", body: { email: emailB, password: passwordB, organizationId: orgBId, client: "web" } });
+    const loginHeaders = { "x-device-id": auditDeviceMarker };
+    loginAuditWindowStart = new Date(Date.now() - 60_000);
+    const loginA = await request(`${apiBase}/api/auth/login`, { method: "POST", body: { email: emailA, password: passwordA, organizationId: orgAId, client: "web" }, extraHeaders: loginHeaders });
+    const loginB = await request(`${apiBase}/api/auth/login`, { method: "POST", body: { email: emailB, password: passwordB, organizationId: orgBId, client: "web" }, extraHeaders: loginHeaders });
     const tokenA = loginA.body?.data?.accessToken; const tokenB = loginB.body?.data?.accessToken;
     if (loginA.status !== 200 || !tokenA || loginB.status !== 200 || !tokenB) fail("Synthetic HR login through the normal authentication route failed.");
 
@@ -201,11 +216,50 @@ async function main() {
       if (created.callB) await deleteOwned("yazhiniCall", { id: created.callB.id, organizationId: created.callB.organizationId, providerCallSid: created.callB.providerCallSid, providerSessionId: created.callB.providerSessionId }, "call B");
       if (created.employeeA) await deleteOwned("employee", { id: created.employeeA.id, organizationId: created.employeeA.organizationId, employeeCode: created.employeeA.employeeCode }, "employee A");
       if (created.employeeB) await deleteOwned("employee", { id: created.employeeB.id, organizationId: created.employeeB.organizationId, employeeCode: created.employeeB.employeeCode }, "employee B");
+      // Login auditing is fire-and-forget in the API. Let those two requests
+      // settle, then remove only LOGIN/AUTH rows carrying this run's UUID marker
+      // and the exact synthetic tenant/user pairs created above. Real audit rows
+      // and all unmarked or pre-existing records remain untouched.
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      const syntheticLoginAuditWhere = {
+        action: "LOGIN",
+        entity: "AUTH",
+        deviceId: auditDeviceMarker,
+        ...(loginAuditWindowStart ? { createdAt: { gte: loginAuditWindowStart } } : {}),
+        OR: [
+          { organizationId: orgAId, userId: userAId, entityId: userAId },
+          { organizationId: orgBId, userId: userBId, entityId: userBId },
+        ],
+      };
+      let removedAudits = 0;
+      let auditsVerified = false;
+      let consecutiveEmptyChecks = 0;
+      // Recheck after short settling intervals in case the API's asynchronous
+      // audit write completed just after a previous count observed zero.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const deleted = await prisma.auditLog.deleteMany({ where: syntheticLoginAuditWhere }).catch(() => null);
+        if (!deleted) { cleanupFailed = true; break; }
+        removedAudits += deleted.count;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const remaining = await prisma.auditLog.count({ where: syntheticLoginAuditWhere }).catch(() => null);
+        if (remaining === 0) {
+          consecutiveEmptyChecks += 1;
+          if (consecutiveEmptyChecks >= 2) { auditsVerified = true; break; }
+        } else if (remaining !== null) consecutiveEmptyChecks = 0;
+      }
+      if (!auditsVerified) {
+        cleanupFailed = true;
+        print("CLEANUP_WARNING=synthetic_login_audit_records;verification=failed");
+      } else if (removedAudits > 2) {
+        cleanupFailed = true;
+        print("CLEANUP_WARNING=synthetic_login_audit_records;unexpected_count");
+      }
+      print(`CLEANUP_AUDIT=${auditsVerified ? "verified" : "failed"};synthetic_rows_removed=${removedAudits}`);
       if (created.userA) await deleteOwned("user", { id: created.userA.id, organizationId: created.userA.organizationId, email: created.userA.email }, "user A");
       if (created.userB) await deleteOwned("user", { id: created.userB.id, organizationId: created.userB.organizationId, email: created.userB.email }, "user B");
       if (created.orgA) await deleteOwned("organization", { id: created.orgA.id, name: created.orgA.name }, "organization A");
       if (created.orgB) await deleteOwned("organization", { id: created.orgB.id, name: created.orgB.name }, "organization B");
-      await prisma.$disconnect();
+      try { await prisma.$disconnect(); } catch { cleanupFailed = true; print("CLEANUP_WARNING=database_disconnect;verification=failed"); }
     }
     print(cleanupFailed ? "CLEANUP=failed_check_cleanup_warnings_before_reuse" : "CLEANUP=completed_for_script_owned_synthetic_records");
     if (cleanupFailed) process.exitCode = 1;
@@ -214,6 +268,7 @@ async function main() {
 
 main().catch((error) => {
   // Avoid printing request bodies, env values, connection strings, or tokens.
-  print(`TEST_FAILED=${String(error?.message || "unknown failure").replace(/[\r\n]/g, " ").slice(0, 300)}`);
+  const safeMessage = typeof error?.safeTestMessage === "string" ? error.safeTestMessage : `Unexpected test failure (${String(error?.name || "Error").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48)}${/^[A-Z0-9_-]+$/.test(String(error?.code || "")) ? `;code=${error.code}` : ""}).`;
+  print(`TEST_FAILED=${safeMessage.replace(/[\r\n]/g, " ").slice(0, 300)}`);
   process.exitCode = 1;
 });
