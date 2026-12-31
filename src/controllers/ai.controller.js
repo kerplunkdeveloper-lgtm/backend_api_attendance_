@@ -6,6 +6,24 @@ const yazhini = require("../services/yazhini.service");
 const yazhiniHr = require("../services/yazhini-hr.service");
 const wrap = (fn) => async (req, res) => { try { return res.json({ success: true, data: await fn(req) }); } catch (e) { return sendControllerError(res, e); } };
 const chatInput = (req) => ({ user: req.user, conversationId: req.body.conversationId, message: req.body.message, selectedEmployeeId: req.body.selectedEmployeeId, pageContext: req.body.pageContext });
+const sessionEndRequestShape = (req) => {
+  const body = req.body;
+  const objectBody = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const metadata = objectBody.metadata && typeof objectBody.metadata === "object" && !Array.isArray(objectBody.metadata) ? objectBody.metadata : {};
+  const field = (value) => ({ present: value !== undefined && value !== null, type: value === null ? "null" : Array.isArray(value) ? "array" : typeof value, ...(typeof value === "string" ? { length: value.length } : {}) });
+  return {
+    contentType: String(req.headers?.["content-type"] || "").split(";")[0].slice(0, 80),
+    bodyType: body === null ? "null" : Array.isArray(body) ? "array" : typeof body,
+    sessionState: field(objectBody.session_state),
+    sessionStateIsEnd: objectBody.session_state === "session_end",
+    sessionId: field(objectBody.session_id),
+    externalId: field(objectBody.external_id),
+    metadata: { type: objectBody.metadata === null ? "null" : Array.isArray(objectBody.metadata) ? "array" : typeof objectBody.metadata, callSid: field(metadata.call_sid) },
+    conversationId: field(objectBody.conversation_id),
+    structuredOutputs: field(objectBody.structured_outputs),
+    events: field(objectBody.events),
+  };
+};
 
 /**
  * Server-sent events: `status`, `delta` and `reset` while the answer is being
@@ -120,6 +138,10 @@ module.exports = {
       return res.status(200).json({ http_code: 200, method: "POST", request_id: requestId, response: { http_code: 200, data } });
     } catch (error) {
       const statusCode = [400, 401, 404, 409].includes(error?.statusCode) ? error.statusCode : 500;
+      if (statusCode !== 401 && statusCode !== 500 && process.env.NODE_ENV !== "production") {
+        const rejection = statusCode === 400 ? "invalid_event_shape_or_state" : statusCode === 404 ? "provider_identifiers_unmapped" : "ambiguous_or_conflicting_mapping";
+        logger.warn("ai.yazhini_session_end_rejected_shape", { requestId: req.requestId, status: statusCode, rejection, shape: sessionEndRequestShape(req) });
+      }
       if (statusCode === 500) logger.error("ai.yazhini_session_end_failed", { requestId: req.requestId, error });
       const message = statusCode === 401 ? "Invalid Session End credentials." : statusCode === 500 ? "Session reporting is temporarily unavailable." : error.message;
       return res.status(statusCode).json({ http_code: statusCode, method: "POST", request_id: requestId, response: { http_code: statusCode, data: null, error_data: { message } } });
