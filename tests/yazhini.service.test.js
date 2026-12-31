@@ -270,6 +270,19 @@ test("Session End sanitizes malicious summaries and ignores unconfigured fields"
   assert.equal("extra" in data, false);
 });
 
+test("authorized call history selects all six structured Session End report fields", async () => {
+  const report = {
+    hrQueryCategory: "attendance", resolutionStatus: "resolved", reportedVerificationStatus: "reported_only",
+    hrEscalation: false, conversationLanguage: "English", callSummary: "Synthetic report.",
+  };
+  let selection;
+  const db = { yazhiniCall: { findMany: async (query) => { selection = query; return [{ id: "synthetic-call", organizationId: "org-a", ...report }]; } } };
+  const rows = await yazhini.listCalls({ id: "hr-a", organizationId: "org-a", role: "HR" }, {}, db);
+  for (const field of Object.keys(report)) assert.equal(selection.select[field], true);
+  assert.deepEqual(Object.fromEntries(Object.keys(report).map((field) => [field, rows[0][field]])), report);
+  assert.deepEqual(selection.where, { organizationId: "org-a" });
+});
+
 test("an employee ID or spoken-name equivalent alone cannot access a call context", async () => {
   process.env.YAZHINI_TOOL_SHARED_SECRET = "context-secret";
   await assert.rejects(() => yazhini.getCallContext({ employeeId: "employee-a", employeeName: "Synthetic Worker" }, undefined, { yazhiniCall: { findFirst: async () => assert.fail("must not query HR data") } }), { statusCode: 401 });
