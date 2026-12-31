@@ -225,7 +225,17 @@ test("Session End rejects unmapped, ambiguous, conflicting, and mismatched provi
   await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", ambiguous), { statusCode: 409 });
   const crossMapped = { yazhiniCall: { findMany: async () => [{ id: "call-a", organizationId: "org-b", providerCallSid: "CA-a", providerSessionId: "other", providerConversationId: "conversation-a" }] } };
   await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", crossMapped), { statusCode: 404 });
-  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, metadata: { call_sid: "CA-other" } }, "end-secret", empty), { statusCode: 400 });
+  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, metadata: { call_sid: "CA-other" } }, "end-secret", empty), { statusCode: 400, sessionEndReasonCode: "METADATA_CALL_SID_MISMATCH" });
+});
+
+test("Session End validation failures carry exact safe reason codes", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN = "end-secret";
+  const event = { session_state: "session_end", external_id: "CA-a", session_id: "session-a" };
+  const empty = { yazhiniCall: { findMany: async () => [] } };
+  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, session_state: "session_start" }, "end-secret", empty), { statusCode: 400, sessionEndReasonCode: "SESSION_STATE_NOT_SESSION_END" });
+  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, session_id: undefined }, "end-secret", empty), { statusCode: 400, sessionEndReasonCode: "SESSION_ID_MISSING" });
+  await assert.rejects(() => yazhini.captureExotelSessionEnd({ ...event, external_id: undefined }, "end-secret", empty), { statusCode: 400, sessionEndReasonCode: "CALL_SID_MISSING" });
+  await assert.rejects(() => yazhini.captureExotelSessionEnd(event, "end-secret", empty), { statusCode: 404, sessionEndReasonCode: "CALL_MAPPING_NOT_FOUND" });
 });
 
 test("Session End duplicate and out-of-order callbacks are idempotent; missing outputs are safe", async () => {

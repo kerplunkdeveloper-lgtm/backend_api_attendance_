@@ -6,6 +6,58 @@ const yazhini = require("../services/yazhini.service");
 const yazhiniHr = require("../services/yazhini-hr.service");
 const wrap = (fn) => async (req, res) => { try { return res.json({ success: true, data: await fn(req) }); } catch (e) { return sendControllerError(res, e); } };
 const chatInput = (req) => ({ user: req.user, conversationId: req.body.conversationId, message: req.body.message, selectedEmployeeId: req.body.selectedEmployeeId, pageContext: req.body.pageContext });
+const sessionEndRequestShape = (req) => {
+  const body = req.body;
+  const objectBody = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const metadata = objectBody.metadata && typeof objectBody.metadata === "object" && !Array.isArray(objectBody.metadata) ? objectBody.metadata : {};
+  const field = (value) => ({ present: value !== undefined && value !== null, type: value === undefined ? "undefined" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value, length: typeof value === "string" ? value.length : null });
+  const eventList = Array.isArray(objectBody.events) ? objectBody.events : [];
+  const structuredEvent = eventList.find((entry) => entry?.event_type === "structured_outputs");
+  const structuredSource = objectBody.structured_outputs !== undefined
+    ? objectBody.structured_outputs
+    : structuredEvent?.event_data?.structured_outputs ?? structuredEvent?.event_data;
+  let structuredObject = structuredSource && typeof structuredSource === "object" && !Array.isArray(structuredSource) ? structuredSource : null;
+  if (Array.isArray(structuredSource)) structuredObject = Object.fromEntries(structuredSource.filter((item) => item && typeof item.name === "string").map((item) => [item.name, item.value]));
+  const shape = {
+    contentType: String(req.headers?.["content-type"] || "").split(";")[0].slice(0, 80),
+    bodyType: body === null ? "null" : Array.isArray(body) ? "array" : typeof body,
+    sessionStatePresent: field(objectBody.session_state).present,
+    sessionStateType: field(objectBody.session_state).type,
+    sessionStateLength: field(objectBody.session_state).length,
+    sessionStateIsEnd: objectBody.session_state === "session_end",
+    sessionIdPresent: field(objectBody.session_id).present,
+    sessionIdType: field(objectBody.session_id).type,
+    sessionIdLength: field(objectBody.session_id).length,
+    externalIdPresent: field(objectBody.external_id).present,
+    externalIdType: field(objectBody.external_id).type,
+    externalIdLength: field(objectBody.external_id).length,
+    metadataPresent: field(objectBody.metadata).present,
+    metadataType: field(objectBody.metadata).type,
+    metadataCallSidPresent: field(metadata.call_sid).present,
+    metadataCallSidType: field(metadata.call_sid).type,
+    metadataCallSidLength: field(metadata.call_sid).length,
+    conversationIdPresent: field(objectBody.conversation_id).present,
+    conversationIdType: field(objectBody.conversation_id).type,
+    conversationIdLength: field(objectBody.conversation_id).length,
+    endTimePresent: field(objectBody.end_time).present,
+    endTimeType: field(objectBody.end_time).type,
+    endTimeLength: field(objectBody.end_time).length,
+    structuredOutputsPresent: structuredSource !== undefined && structuredSource !== null,
+    structuredOutputsType: field(structuredSource).type,
+    structuredOutputsIsObject: !!structuredObject,
+    structuredOutputEventPresent: !!structuredEvent,
+    eventsPresent: field(objectBody.events).present,
+    eventsType: field(objectBody.events).type,
+  };
+  for (const outputName of ["hr_query_category", "resolution_status", "verification_status", "hr_escalation", "conversation_language", "call_summary"]) {
+    const output = field(structuredObject?.[outputName]);
+    const prefix = `structuredOutput_${outputName}`;
+    shape[`${prefix}Present`] = output.present;
+    shape[`${prefix}Type`] = output.type;
+    shape[`${prefix}Length`] = output.length;
+  }
+  return shape;
+};
 
 /**
  * Server-sent events: `status`, `delta` and `reset` while the answer is being
@@ -120,6 +172,10 @@ module.exports = {
       return res.status(200).json({ http_code: 200, method: "POST", request_id: requestId, response: { http_code: 200, data } });
     } catch (error) {
       const statusCode = [400, 401, 404, 409].includes(error?.statusCode) ? error.statusCode : 500;
+      if (statusCode !== 401 && statusCode !== 500 && process.env.NODE_ENV !== "production") {
+        const reasonCode = typeof error?.sessionEndReasonCode === "string" && /^[A-Z0-9_]{3,64}$/.test(error.sessionEndReasonCode) ? error.sessionEndReasonCode : statusCode === 400 ? "EVENT_VALIDATION_FAILED" : statusCode === 404 ? "CALL_MAPPING_NOT_FOUND" : "CALL_MAPPING_CONFLICT";
+        logger.warn("ai.yazhini_session_end_rejected_shape", { requestId, status: statusCode, reasonCode, ...sessionEndRequestShape(req) });
+      }
       if (statusCode === 500) logger.error("ai.yazhini_session_end_failed", { requestId: req.requestId, error });
       const message = statusCode === 401 ? "Invalid Session End credentials." : statusCode === 500 ? "Session reporting is temporarily unavailable." : error.message;
       return res.status(statusCode).json({ http_code: statusCode, method: "POST", request_id: requestId, response: { http_code: statusCode, data: null, error_data: { message } } });
