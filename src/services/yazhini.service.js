@@ -264,6 +264,12 @@ function verifyExotelSessionEndWebhookToken(presented, expected = process.env.YA
 }
 
 const SESSION_END_OUTPUTS = new Set(["hr_query_category", "resolution_status", "verification_status", "hr_escalation", "conversation_language", "call_summary"]);
+function sessionEndError(statusCode, message, reasonCode) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.sessionEndReasonCode = reasonCode;
+  return error;
+}
 function safeOutputText(value, maxLength) {
   if (typeof value !== "string") return undefined;
   const safe = value.normalize("NFKC").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/<[^>]*>/g, " ")
@@ -298,28 +304,33 @@ function structuredOutputs(event) {
 }
 
 async function captureExotelSessionEnd(event, presentedToken, db = prisma, now = new Date()) {
-  if (!verifyExotelSessionEndWebhookToken(presentedToken)) { const error = new Error("Invalid Exotel Session End credentials."); error.statusCode = 401; throw error; }
+  if (!verifyExotelSessionEndWebhookToken(presentedToken)) throw sessionEndError(401, "Invalid Exotel Session End credentials.", "AUTHENTICATION_FAILED");
   const callSid = String(event?.external_id || event?.metadata?.call_sid || "").trim();
   const metadataSid = String(event?.metadata?.call_sid || "").trim();
   const sessionId = String(event?.session_id || "").trim();
   const conversationId = String(event?.conversation_id || "").trim();
-  if (event?.session_state !== "session_end" || !callSid || callSid.length > 128 || !sessionId || sessionId.length > 128 || (metadataSid && metadataSid !== callSid) || (conversationId && conversationId.length > 128)) {
-    const error = new Error("Invalid or uncorrelated Exotel Session End event."); error.statusCode = 400; throw error;
-  }
+  if (event?.session_state !== "session_end") throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "SESSION_STATE_NOT_SESSION_END");
+  if (!callSid) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "CALL_SID_MISSING");
+  if (callSid.length > 128) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "CALL_SID_TOO_LONG");
+  if (!sessionId) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "SESSION_ID_MISSING");
+  if (sessionId.length > 128) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "SESSION_ID_TOO_LONG");
+  if (metadataSid && metadataSid !== callSid) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "METADATA_CALL_SID_MISMATCH");
+  if (conversationId && conversationId.length > 128) throw sessionEndError(400, "Invalid or uncorrelated Exotel Session End event.", "CONVERSATION_ID_TOO_LONG");
   const matches = await db.yazhiniCall.findMany({
     where: { OR: [{ providerCallSid: callSid }, { providerSessionId: sessionId }] },
     select: { id: true, organizationId: true, providerCallSid: true, providerSessionId: true, providerConversationId: true, sessionEndEventAt: true, sessionEndFingerprint: true }, take: 3,
   });
   if (matches.length !== 1 || matches[0].providerCallSid !== callSid || matches[0].providerSessionId !== sessionId || (conversationId && matches[0].providerConversationId !== conversationId)) {
-    const error = new Error("Exotel Session End does not match one authorized Clocked call."); error.statusCode = matches.length > 1 ? 409 : 404; throw error;
+    const ambiguous = matches.length > 1;
+    throw sessionEndError(ambiguous ? 409 : 404, "Exotel Session End does not match one authorized Clocked call.", ambiguous ? "CALL_MAPPING_AMBIGUOUS" : matches.length === 0 ? "CALL_MAPPING_NOT_FOUND" : "CALL_MAPPING_IDENTIFIER_MISMATCH");
   }
   const call = matches[0];
   const eventAt = event?.end_time ? new Date(event.end_time) : new Date(now);
-  if (!Number.isFinite(eventAt.getTime())) { const error = new Error("Invalid Exotel Session End timestamp."); error.statusCode = 400; throw error; }
+  if (!Number.isFinite(eventAt.getTime())) throw sessionEndError(400, "Invalid Exotel Session End timestamp.", "END_TIME_INVALID");
   const outputs = structuredOutputs(event);
   const fingerprint = crypto.createHash("sha256").update(JSON.stringify({ callSid, sessionId, conversationId, eventAt: eventAt.toISOString(), outputs })).digest("hex");
   if (call.sessionEndEventAt && (!event?.end_time || new Date(call.sessionEndEventAt).getTime() >= eventAt.getTime())) {
-    if (event?.end_time && new Date(call.sessionEndEventAt).getTime() === eventAt.getTime() && call.sessionEndFingerprint && call.sessionEndFingerprint !== fingerprint) { const error = new Error("Conflicting Exotel Session End event."); error.statusCode = 409; throw error; }
+    if (event?.end_time && new Date(call.sessionEndEventAt).getTime() === eventAt.getTime() && call.sessionEndFingerprint && call.sessionEndFingerprint !== fingerprint) throw sessionEndError(409, "Conflicting Exotel Session End event.", "DUPLICATE_EVENT_CONFLICT");
     return { accepted: true, duplicate: true };
   }
   const updated = await db.yazhiniCall.updateMany({
@@ -329,7 +340,7 @@ async function captureExotelSessionEnd(event, presentedToken, db = prisma, now =
   if (updated.count !== 1) {
     const latest = await db.yazhiniCall.findFirst({ where: { id: call.id }, select: { sessionEndEventAt: true } });
     if (latest?.sessionEndEventAt && new Date(latest.sessionEndEventAt) >= eventAt) return { accepted: true, duplicate: true };
-    const error = new Error("Exotel Session End update could not be applied safely."); error.statusCode = 409; throw error;
+    throw sessionEndError(409, "Exotel Session End update could not be applied safely.", "SESSION_END_UPDATE_CONFLICT");
   }
   return { accepted: true, duplicate: false, captured: Object.keys(outputs).length };
 }

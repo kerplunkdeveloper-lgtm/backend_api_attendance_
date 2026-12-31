@@ -201,11 +201,11 @@ test("Session End controller forwards bearer credentials and returns the establi
 
 test("Session End rejection diagnostics expose only allowlisted shape metadata outside production", async (t) => {
   const logger = require("../src/utils/logger");
-  const error = Object.assign(new Error("Invalid or uncorrelated Exotel Session End event."), { statusCode: 400 });
+  const error = Object.assign(new Error("Invalid or uncorrelated Exotel Session End event."), { statusCode: 400, sessionEndReasonCode: "SESSION_ID_MISSING" });
   t.mock.method(yazhini, "captureExotelSessionEnd", async () => { throw error; });
   const warnings = [];
   t.mock.method(logger, "warn", (...args) => warnings.push(args));
-  const event = { session_state: "session_end", session_id: "SYNTHETIC-ID-SECRET", external_id: "CA-SYNTHETIC-SECRET", metadata: { call_sid: "CA-SYNTHETIC-SECRET" }, call_summary: "Do not log this summary" };
+  const event = { session_state: "session_end", session_id: "SYNTHETIC-ID-SECRET", external_id: "CA-SYNTHETIC-SECRET", metadata: { call_sid: "CA-SYNTHETIC-SECRET" }, structured_outputs: { call_summary: "Do not log this summary" } };
   const res = response();
   await controller.yazhiniSessionEnd({ body: event, headers: { authorization: "Bearer end-secret", "content-type": "application/json" }, requestId: "shape-test-request" }, res);
   assert.equal(res.statusCode, 400);
@@ -214,10 +214,18 @@ test("Session End rejection diagnostics expose only allowlisted shape metadata o
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0][0], "ai.yazhini_session_end_rejected_shape");
   assert.equal(warnings[0][1].requestId, res.body.request_id);
+  assert.equal(warnings[0][1].reasonCode, "SESSION_ID_MISSING");
   const logged = JSON.stringify(warnings[0][1]);
   for (const secret of ["SYNTHETIC-ID-SECRET", "CA-SYNTHETIC-SECRET", "Do not log this summary", "end-secret"]) assert.equal(logged.includes(secret), false);
-  assert.deepEqual(warnings[0][1].shape.sessionState, { present: true, type: "string", length: 11 });
-  assert.deepEqual(warnings[0][1].shape.sessionId, { present: true, type: "string", length: 19 });
-  assert.deepEqual(warnings[0][1].shape.externalId, { present: true, type: "string", length: 19 });
-  assert.deepEqual(warnings[0][1].shape.metadata.callSid, { present: true, type: "string", length: 19 });
+  assert.equal(warnings[0][1].sessionStateIsEnd, true);
+  assert.equal(warnings[0][1].sessionIdPresent, true);
+  assert.equal(warnings[0][1].sessionIdType, "string");
+  assert.equal(warnings[0][1].sessionIdLength, 19);
+  assert.equal(warnings[0][1].externalIdLength, 19);
+  assert.equal(warnings[0][1].metadataCallSidLength, 19);
+  assert.equal(warnings[0][1].endTimePresent, false);
+  assert.equal(warnings[0][1].structuredOutputsIsObject, true);
+  assert.equal(warnings[0][1].structuredOutput_call_summaryPresent, true);
+  assert.equal(warnings[0][1].structuredOutput_call_summaryLength, 23);
+  assert.equal(warnings[0][1].structuredOutput_hr_query_categoryPresent, false);
 });
