@@ -1419,6 +1419,10 @@ class PayrollService {
         }) : Promise.resolve({ count: 0 }),
       ]);
     }
+    // A payslip on Hold stays on Hold when recalculated; otherwise the next
+    // "Approve all" would release and pay it.
+    const heldEmployeeIds = new Set(existingPayslips.filter((payslip) => payslip.status === "ON_HOLD").map((payslip) => payslip.employeeId));
+
     // Calculation is read-heavy and independent per employee. Calculate in
     // bounded batches, then persist payslips sequentially so expense, OT,
     // settlement and loan ledger updates remain ordered and safe.
@@ -1502,7 +1506,7 @@ class PayrollService {
         travelAllowanceBreakdown: payroll.approvedTravelAllowances || [],
         dailyPayroll: payroll.dailyPayroll || [],
         netSalary: netAfterTds,
-        status: "PENDING_APPROVAL",
+        status: heldEmployeeIds.has(emp.id) ? "ON_HOLD" : "PENDING_APPROVAL",
       };
 
       // The payslip and the claims it settles must land together — otherwise a
@@ -1840,6 +1844,8 @@ class PayrollService {
   async disbursePayrollBatch(organizationId, month, year, adminUserId, remarks) {
     const m = parseInt(month);
     const y = parseInt(year);
+    // Stamps this run, so only the payslips it releases are notified.
+    const disbursedAt = new Date();
 
     const updated = await prisma.payslip.updateMany({
       where: {
@@ -1850,7 +1856,7 @@ class PayrollService {
       },
       data: {
         status: "DISBURSED",
-        disbursedAt: new Date(),
+        disbursedAt,
         remarks: remarks || "Disbursed via corporate banking payroll channel",
       },
     });
@@ -1867,7 +1873,7 @@ class PayrollService {
     if (updated.count > 0) {
       prisma.payslip
         .findMany({
-          where: { organizationId, month: m, year: y, status: "DISBURSED" },
+          where: { organizationId, month: m, year: y, status: "DISBURSED", disbursedAt },
           include: {
             employee: {
               include: {

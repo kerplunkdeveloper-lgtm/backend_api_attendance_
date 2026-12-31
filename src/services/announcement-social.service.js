@@ -82,13 +82,13 @@ async function celebrantUserIds(organizationId, post, about) {
 }
 
 /** The person being celebrated, or whoever wrote the announcement, hears about new comments. */
-async function notifyComment(organizationId, post, author, body) {
+async function notifyComment(organizationId, post, author, body, skipUserId) {
   try {
     const about = celebrantsOf(post);
     const recipients = about ? await celebrantUserIds(organizationId, post, about) : [post.createdByUserId];
     const text = body.length > 120 ? `${body.slice(0, 117)}...` : body;
     const data = [...new Set(recipients)]
-      .filter((userId) => userId && userId !== author.userId)
+      .filter((userId) => userId && userId !== author.userId && userId !== skipUserId)
       .map((userId) => ({
         organizationId,
         userId,
@@ -159,9 +159,25 @@ async function setLike(organizationId, user, id, liked) {
   return { liked, likeCount: await prisma.announcementReaction.count({ where: { organizationId, announcementId: id } }) };
 }
 
-const toComment = (row, person, user, post) => ({
+/** The person who was replied to hears about it. */
+async function notifyReply(organizationId, target, author, body) {
+  if (target.userId === author.userId) return;
+  try {
+    const text = body.length > 120 ? `${body.slice(0, 117)}...` : body;
+    await notifications.createMany({
+      data: [{ organizationId, userId: target.userId, title: "New reply to your comment", message: `${author.name}: ${text}`, type: "ANNOUNCEMENT" }],
+    });
+  } catch (error) {
+    console.warn("[Announcement] Reply notification failed:", error.message);
+  }
+}
+
+const toComment = (row, person, user, post, likedBy = []) => ({
   id: row.id,
   announcementId: row.announcementId,
+  parentId: row.parentId || null,
+  likeCount: likedBy.length,
+  likedByMe: likedBy.includes(user.id),
   body: row.body,
   createdAt: row.createdAt,
   author: person,
@@ -176,29 +192,65 @@ async function comments(organizationId, user, id) {
     orderBy: { createdAt: "desc" },
     take: 200,
   });
-  const people = await peopleById(organizationId, rows.map((row) => row.userId));
-  return rows.reverse().map((row) => toComment(row, people.get(row.userId) || toPerson(null), user, post));
+  const [people, reactions] = await Promise.all([
+    peopleById(organizationId, rows.map((row) => row.userId)),
+    prisma.announcementCommentReaction.findMany({
+      where: { organizationId, commentId: { in: rows.map((row) => row.id) } },
+      select: { commentId: true, userId: true },
+    }),
+  ]);
+  const likedBy = new Map(rows.map((row) => [row.id, []]));
+  for (const reaction of reactions) likedBy.get(reaction.commentId)?.push(reaction.userId);
+  return rows.reverse().map((row) => toComment(row, people.get(row.userId) || toPerson(null), user, post, likedBy.get(row.id)));
 }
 
-async function addComment(organizationId, user, id, value) {
+/** A comment on this post, in this company. */
+async function findComment(organizationId, announcementId, commentId) {
+  const row = typeof commentId === "string"
+    ? await prisma.announcementComment.findFirst({ where: { id: commentId, announcementId, organizationId } })
+    : null;
+  if (!row) fail("Comment not found.", 404);
+  return row;
+}
+
+async function addComment(organizationId, user, id, value, replyTo) {
   const body = String(value ?? "").trim();
   if (!body) fail("Write a comment first.");
   if (body.length > MAX_COMMENT) fail(`Comment must be ${MAX_COMMENT} characters or fewer.`);
   const post = await visiblePost(organizationId, user, id);
-  const row = await prisma.announcementComment.create({ data: { organizationId, announcementId: id, userId: user.id, body } });
+  const target = replyTo ? await findComment(organizationId, id, replyTo) : null;
+  // One level of replies: answering a reply stays in the same thread.
+  const parentId = target ? target.parentId || target.id : null;
+  const row = await prisma.announcementComment.create({ data: { organizationId, announcementId: id, userId: user.id, body, parentId } });
   const me = (await peopleById(organizationId, [user.id])).get(user.id) || toPerson(null);
 
-  await notifyComment(organizationId, post, me, body);
+  if (target) await notifyReply(organizationId, target, me, body);
+  // Whoever just heard about the reply is not told a second time.
+  await notifyComment(organizationId, post, me, body, target?.userId);
   return toComment(row, me, user, post);
 }
 
 async function removeComment(organizationId, user, id, commentId) {
   const post = await visiblePost(organizationId, user, id);
-  const row = await prisma.announcementComment.findFirst({ where: { id: commentId, announcementId: id, organizationId } });
-  if (!row) fail("Comment not found.", 404);
+  const row = await findComment(organizationId, id, commentId);
   if (!toComment(row, null, user, post).canDelete) fail("You can only delete your own comments.", 403);
   await prisma.announcementComment.deleteMany({ where: { id: commentId, organizationId } });
   return { success: true };
 }
 
-module.exports = { attach, likes, setLike, comments, addComment, removeComment };
+async function setCommentLike(organizationId, user, id, commentId, liked) {
+  if (typeof liked !== "boolean") fail("liked must be true or false.");
+  await visiblePost(organizationId, user, id);
+  await findComment(organizationId, id, commentId);
+  if (liked) {
+    await prisma.announcementCommentReaction.createMany({
+      data: [{ organizationId, commentId, userId: user.id }],
+      skipDuplicates: true,
+    });
+  } else {
+    await prisma.announcementCommentReaction.deleteMany({ where: { organizationId, commentId, userId: user.id } });
+  }
+  return { liked, likeCount: await prisma.announcementCommentReaction.count({ where: { organizationId, commentId } }) };
+}
+
+module.exports = { attach, likes, setLike, comments, addComment, removeComment, setCommentLike };

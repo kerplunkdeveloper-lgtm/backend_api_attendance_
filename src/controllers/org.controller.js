@@ -98,7 +98,7 @@ module.exports = {
   },
   async uploadCelebrationBackground(req, res) {
     try {
-      const data = await orgService.uploadCelebrationBackground(req.user.organizationId, req.params.kind, req.file);
+      const data = await orgService.uploadCelebrationBackground(req.user.organizationId, req.params.kind, req.file, req.query.orientation);
       return res.json({ success: true, message: "Celebration background uploaded", data });
     } catch (err) { return sendControllerError(res, err); }
   },
