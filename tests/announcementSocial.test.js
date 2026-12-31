@@ -5,6 +5,7 @@ const { mockPrisma, installModule } = require("./helpers/mockPrisma");
 let posts;
 let reactions;
 let comments;
+let commentLikes;
 let sent;
 let employees;
 
@@ -37,6 +38,16 @@ mockPrisma({
       return rows.length ? [{ announcementId: "p1", _count: { _all: rows.length } }] : [];
     },
   },
+  announcementCommentReaction: {
+    findMany: async ({ where }) => commentLikes.filter((r) => match(r, where)),
+    createMany: async ({ data }) => {
+      for (const row of data) {
+        if (!commentLikes.some((r) => r.commentId === row.commentId && r.userId === row.userId)) commentLikes.push(row);
+      }
+    },
+    deleteMany: async ({ where }) => { commentLikes = commentLikes.filter((r) => !match(r, where)); },
+    count: async ({ where }) => commentLikes.filter((r) => match(r, where)).length,
+  },
   user: {
     findMany: async ({ where }) => where.id.in.map((id) => ({ id, role: "EMPLOYEE", employee: { id: `e-${id}`, firstName: id, avatarStorageKey: "k" } })),
   },
@@ -58,6 +69,7 @@ beforeEach(() => {
   ];
   reactions = [];
   comments = [];
+  commentLikes = [];
   sent = [];
   employees = [];
 });
@@ -94,6 +106,28 @@ describe("comments", () => {
     await social.removeComment("org-1", asha, "p1", "c1");
     await social.removeComment("org-1", admin, "p1", "c2");
     assert.equal(comments.length, 0);
+  });
+});
+
+describe("replies and comment likes", () => {
+  it("keeps replies one level deep and tells the person replied to", async () => {
+    const first = await social.addComment("org-1", asha, "p1", "Congrats");
+    const reply = await social.addComment("org-1", ben, "p1", "Same", first.id);
+    sent.length = 0;
+    const nested = await social.addComment("org-1", asha, "p1", "Thanks", reply.id);
+    assert.equal(nested.parentId, first.id);
+    assert.deepEqual(sent.map((n) => [n.userId, n.title]), [["ben", "New reply to your comment"], ["hr", "New comment"]]);
+    await assert.rejects(social.addComment("org-1", asha, "p1", "Hi", "nope"), { statusCode: 404 });
+  });
+
+  it("counts each person's comment like once and can be undone", async () => {
+    const { id } = await social.addComment("org-1", asha, "p1", "Congrats");
+    await social.setCommentLike("org-1", ben, "p1", id, true);
+    assert.equal((await social.setCommentLike("org-1", ben, "p1", id, true)).likeCount, 1);
+    const [comment] = await social.comments("org-1", ben, "p1");
+    assert.equal(comment.likedByMe, true);
+    assert.equal((await social.setCommentLike("org-1", ben, "p1", id, false)).likeCount, 0);
+    await assert.rejects(social.setCommentLike("org-2", ben, "p1", id, true), { statusCode: 404 });
   });
 });
 

@@ -893,6 +893,7 @@ model User {
   notifications           Notification[]
   announcementReactions   AnnouncementReaction[]
   announcementComments    AnnouncementComment[]
+  announcementCommentReactions AnnouncementCommentReaction[]
   supportTicketsCreated   SupportTicket[]       @relation("SupportTicketRequester")
   supportTicketsAssigned  SupportTicket[]       @relation("SupportTicketAssignee")
   supportMessages         SupportMessage[]
@@ -1884,12 +1885,31 @@ model AnnouncementComment {
   announcementId String
   userId         String
   body           String   @db.Text
+  parentId       String?
   createdAt      DateTime @default(now())
 
-  announcement Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
-  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  announcement Announcement                  @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  user         User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent       AnnouncementComment?          @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies      AnnouncementComment[]         @relation("CommentReplies")
+  reactions    AnnouncementCommentReaction[]
 
   @@index([organizationId, announcementId, createdAt])
+  @@index([parentId])
+}
+
+model AnnouncementCommentReaction {
+  id             String   @id @default(uuid())
+  organizationId String
+  commentId      String
+  userId         String
+  createdAt      DateTime @default(now())
+
+  comment AnnouncementComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, userId])
+  @@index([organizationId, commentId])
 }
 
 model AuditLog {

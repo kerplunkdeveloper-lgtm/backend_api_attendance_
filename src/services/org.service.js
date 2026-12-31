@@ -335,7 +335,15 @@ async function removeExitDocumentAsset(organizationId, kind) {
 }
 
 const CELEBRATION_KINDS = ["Birthday", "Work anniversary", "New joiner"];
-const CELEBRATION_STYLES = new Set(["default", "sunrise", "midnight", "royalPortrait", "royalLandscape", "elegant", "confetti"]);
+const BACKGROUND_FIELDS = ["background", "portraitBackground"];
+const CELEBRATION_STYLES = new Set(["default", "sunrise", "midnight", "royalPortrait", "royalLandscape", "elegant", "confetti", "photoFrame"]);
+
+/** Where an uploaded design takes the photo, as fractions of the card. */
+function photoCircle(value) {
+  const { cx, cy, r } = value || {};
+  if (![cx, cy, r].every((n) => Number.isFinite(n) && n >= 0 && n <= 1) || r === 0) return null;
+  return { cx, cy, r };
+}
 
 function normalizeCelebrationTemplates(value) {
   const source = value && typeof value === "object" ? value : {};
@@ -343,13 +351,20 @@ function normalizeCelebrationTemplates(value) {
     const raw = source[kind] && typeof source[kind] === "object" ? source[kind] : {};
     const orientation = raw.orientation === "portrait" ? "portrait" : "landscape";
     const royal = raw.styleId === "royalPortrait" && orientation === "portrait";
+    const stored = (value) => (typeof value === "string" && value.startsWith("s3://") ? value : null);
+    // Each orientation has its own picture. Before that there was one, which belongs to the orientation then in use.
+    const legacy = !("portraitBackground" in raw) && orientation === "portrait";
     return [kind, {
       styleId: CELEBRATION_STYLES.has(raw.styleId)
         && (raw.styleId !== "royalPortrait" || orientation === "portrait")
         && (raw.styleId !== "royalLandscape" || orientation === "landscape") ? raw.styleId : "default",
-      background: typeof raw.background === "string" && raw.background.startsWith("s3://") ? raw.background : null,
+      background: legacy ? null : stored(raw.background),
+      portraitBackground: stored(legacy ? raw.background : raw.portraitBackground),
       orientation,
       format: royal && raw.format === "status" ? "status" : "card",
+      circle: photoCircle(raw.circle),
+      portraitCircle: photoCircle(raw.portraitCircle),
+      showName: raw.showName === true,
       variant: raw.variant === "celebration" ? "celebration" : "announcement",
     }];
   }));
@@ -359,17 +374,18 @@ async function presentCelebrationTemplates(organizationId, templates) {
   const presented = {};
   for (const kind of CELEBRATION_KINDS) {
     const template = templates[kind];
-    let background = null;
-    const match = String(template.background || "").match(/^s3:\/\/[^/]+\/(.+)$/);
-    if (match) {
+    presented[kind] = { ...template };
+    for (const field of BACKGROUND_FIELDS) {
+      presented[kind][field] = null;
+      const match = String(template[field] || "").match(/^s3:\/\/[^/]+\/(.+)$/);
+      if (!match) continue;
       try {
         const file = await getFileContent(match[1], organizationId);
-        background = `data:${file.contentType};base64,${file.buffer.toString("base64")}`;
+        presented[kind][field] = `data:${file.contentType};base64,${file.buffer.toString("base64")}`;
       } catch (error) {
         if (error?.$metadata?.httpStatusCode !== 404) throw error;
       }
     }
-    presented[kind] = { ...template, background };
   }
   return presented;
 }
@@ -389,9 +405,13 @@ async function updateCelebrationTemplates(organizationId, payload) {
   const nextValues = {};
   for (const kind of CELEBRATION_KINDS) {
     const item = incoming[kind] && typeof incoming[kind] === "object" ? incoming[kind] : {};
-    const clearBackground = Object.prototype.hasOwnProperty.call(item, "background") && item.background === null;
-    if (clearBackground) removed.push(current[kind].background);
-    nextValues[kind] = { ...current[kind], ...item, background: clearBackground ? null : current[kind].background };
+    nextValues[kind] = { ...current[kind], ...item };
+    // The client may only clear a picture; a new one arrives through the upload endpoint.
+    for (const field of BACKGROUND_FIELDS) {
+      const clear = Object.prototype.hasOwnProperty.call(item, field) && item[field] === null;
+      if (clear) removed.push(current[kind][field]);
+      nextValues[kind][field] = clear ? null : current[kind][field];
+    }
   }
   const next = normalizeCelebrationTemplates(nextValues);
   await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: next, CELEBRATION_TEMPLATES_SAVED: true } } });
@@ -404,7 +424,7 @@ async function updateCelebrationTemplates(organizationId, payload) {
   return presentCelebrationTemplates(organizationId, next);
 }
 
-async function uploadCelebrationBackground(organizationId, kind, file) {
+async function uploadCelebrationBackground(organizationId, kind, file, orientation) {
   if (!CELEBRATION_KINDS.includes(kind)) throw Object.assign(new Error("Unknown celebration type."), { statusCode: 400 });
   if (!file?.buffer || !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) throw Object.assign(new Error("Choose a valid JPG, PNG, or WEBP background."), { statusCode: 415 });
   assertRealImage(file);
@@ -418,8 +438,9 @@ async function uploadCelebrationBackground(organizationId, kind, file) {
     const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { hrAccess: true } });
     const hrAccess = org?.hrAccess && typeof org.hrAccess === "object" ? org.hrAccess : {};
     const templates = normalizeCelebrationTemplates(hrAccess.CELEBRATION_TEMPLATES);
-    const previous = templates[kind].background;
-    templates[kind].background = reference;
+    const field = orientation === "portrait" ? "portraitBackground" : "background";
+    const previous = templates[kind][field];
+    templates[kind][field] = reference;
     await addStorageObject({ organizationId, provider: "s3", storageKey: uploaded.key, bytes: uploaded.bytes || buffer.length, mimeType: contentType, purpose: "celebration-background" });
     await prisma.organization.update({ where: { id: organizationId }, data: { hrAccess: { ...hrAccess, CELEBRATION_TEMPLATES: templates, CELEBRATION_TEMPLATES_SAVED: true } } });
     if (previous && previous !== reference) {
