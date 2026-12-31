@@ -213,6 +213,7 @@ test("Session End rejection diagnostics expose only allowlisted shape metadata o
   if (process.env.NODE_ENV === "production") return assert.equal(warnings.length, 0);
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0][0], "ai.yazhini_session_end_rejected_shape");
+  assert.equal(warnings[0][1].requestId, res.body.request_id);
   const logged = JSON.stringify(warnings[0][1]);
   for (const secret of ["SYNTHETIC-ID-SECRET", "CA-SYNTHETIC-SECRET", "Do not log this summary", "end-secret"]) assert.equal(logged.includes(secret), false);
   assert.deepEqual(warnings[0][1].shape.sessionState, { present: true, type: "string", length: 11 });

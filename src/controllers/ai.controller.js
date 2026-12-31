@@ -140,7 +140,7 @@ module.exports = {
       const statusCode = [400, 401, 404, 409].includes(error?.statusCode) ? error.statusCode : 500;
       if (statusCode !== 401 && statusCode !== 500 && process.env.NODE_ENV !== "production") {
         const rejection = statusCode === 400 ? "invalid_event_shape_or_state" : statusCode === 404 ? "provider_identifiers_unmapped" : "ambiguous_or_conflicting_mapping";
-        logger.warn("ai.yazhini_session_end_rejected_shape", { requestId: req.requestId, status: statusCode, rejection, shape: sessionEndRequestShape(req) });
+        logger.warn("ai.yazhini_session_end_rejected_shape", { requestId, status: statusCode, rejection, shape: sessionEndRequestShape(req) });
       }
       if (statusCode === 500) logger.error("ai.yazhini_session_end_failed", { requestId: req.requestId, error });
       const message = statusCode === 401 ? "Invalid Session End credentials." : statusCode === 500 ? "Session reporting is temporarily unavailable." : error.message;
