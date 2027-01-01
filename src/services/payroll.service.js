@@ -281,7 +281,10 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
     // On a half-day leave only the working half has an hours target, so the
     // leave half is never charged again as short hours. A half day marked
     // without punches has no hours to measure.
-    const isWorkedDay = halfDayLeaveByKey.has(dateKey)
+    // A weekly off or holiday is already paid and has no hours target, so
+    // punching on it (with or without a punch-out) never reduces that pay.
+    const paidOffDay = category === "WEEK_OFF" || category === "HOLIDAY";
+    const isWorkedDay = paidOffDay ? false : halfDayLeaveByKey.has(dateKey)
       ? halfLeaveWorked && Boolean(attendance?.checkIn) && attendance.status !== "HALF_DAY"
       : ["PRESENT", "LATE", "WORK_FROM_HOME", "SHORT_HOURS"].includes(attendance?.status);
     const dayTargetMinutes = halfDayLeaveByKey.has(dateKey) ? requiredProductiveMinutes / 2 : requiredProductiveMinutes;
@@ -361,7 +364,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       punchIn: attendance?.checkIn || null,
       punchOut: attendance?.checkOut || null,
       workingMinutes,
-      totalAttendanceMinutes: workingMinutes + Number(attendance?.breakMinutes || 0) + Number(attendance?.lunchMinutes || 0),
+      totalAttendanceMinutes: workingMinutes + Number(attendance?.breakMinutes || 0) + Number(attendance?.lunchMinutes || 0) + Number(attendance?.pausedMinutes || 0),
       requiredProductiveMinutes: adjustedRequiredProductiveMinutes,
       scheduledProductiveMinutes: requiredProductiveMinutes,
       approvedPermissionMinutes,
@@ -371,6 +374,7 @@ const buildDailyPayrollLedger = ({ period, asOf, workingDays, holidayKeys, holid
       shortHoursPayPercent,
       breakMinutes: Number(attendance?.breakMinutes || 0),
       lunchMinutes: Number(attendance?.lunchMinutes || 0),
+      pausedMinutes: Number(attendance?.pausedMinutes || 0),
       allowedBreakMinutes: Number(allowedBreakMinutes || 0),
       allowedLunchMinutes: Number(allowedLunchMinutes || 0),
       extraBreakMinutes: breakPause.extraMinutes,

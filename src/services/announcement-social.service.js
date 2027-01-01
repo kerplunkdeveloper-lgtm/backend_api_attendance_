@@ -93,7 +93,7 @@ async function notifyComment(organizationId, post, author, body, skipUserId) {
         organizationId,
         userId,
         title: about ? `New comment on your ${about.occasion} post` : "New comment",
-        message: about ? `${author.name}: ${text}` : `${author.name} commented on "${post.title}"`,
+        message: about ? `${author.name}: ${text}` : `${author.name} commented on ${post.title ? `"${post.title}"` : "your post"}`,
         type: "ANNOUNCEMENT",
       }));
     if (data.length) await notifications.createMany({ data });

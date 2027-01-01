@@ -30,7 +30,7 @@ router.post("/:id/comments", social.addComment);
 router.delete("/:id/comments/:commentId", social.removeComment);
 router.put("/:id/comments/:commentId/like", social.setCommentLike);
 router.post("/", manage, imageUploader(5).single("image"), handleUploadErrors, announcementController.create);
-router.put("/:id", manage, announcementController.update);
+router.put("/:id", manage, imageUploader(5).single("image"), handleUploadErrors, announcementController.update);
 router.delete("/:id", manage, announcementController.remove);
 
 module.exports = router;

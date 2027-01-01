@@ -62,8 +62,8 @@ const minutesBetween = (from, to) => Math.floor((new Date(to).getTime() - new Da
 
 const badRequest = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
-const assertPausesFit = (checkIn, checkOut, breakMinutes, lunchMinutes) => {
-  if (breakMinutes + lunchMinutes > minutesBetween(checkIn, checkOut)) {
+const assertPausesFit = (checkIn, checkOut, breakMinutes, lunchMinutes, pausedMinutes = 0) => {
+  if (breakMinutes + lunchMinutes + pausedMinutes > minutesBetween(checkIn, checkOut)) {
     throw badRequest("Break and lunch together cannot be longer than the time between punch-in and punch-out");
   }
 };
@@ -389,12 +389,13 @@ class CorrectionService {
         const breakMinutes = correction.requestedBreakMinutes ?? previous?.breakMinutes ?? 0;
         const lunchMinutes = correction.requestedLunchMinutes ?? previous?.lunchMinutes ?? 0;
         const flexiblePunching = Boolean(employee?.flexiblePunching || shift?.flexiblePunching);
+        const pausedMinutes = Number(previous?.pausedMinutes || 0);
 
         if (punchRequested && checkIn && checkOut && new Date(checkOut).getTime() <= new Date(checkIn).getTime()) {
           if (!flexiblePunching && !isOvernightShift(shift)) throw badRequest("Punch-out time must be after punch-in time");
           checkOut = new Date(new Date(checkOut).getTime() + 24 * 60 * 60 * 1000);
         }
-        if (pauseRequested && checkIn && checkOut) assertPausesFit(checkIn, checkOut, breakMinutes, lunchMinutes);
+        if (pauseRequested && checkIn && checkOut) assertPausesFit(checkIn, checkOut, breakMinutes, lunchMinutes, pausedMinutes);
 
         // Same timezone, late-grace rule and half-day threshold as a normal punch-out.
         const timeZone = await getOrgTimezone(organizationId);
@@ -404,7 +405,7 @@ class CorrectionService {
               checkIn,
               checkOut,
               breakMinutes,
-              { timeZone, lunchMinutes, halfDayThresholdMinutes: approvalPolicy.halfDayThresholdMinutes },
+              { timeZone, lunchMinutes, pausedMinutes, halfDayThresholdMinutes: approvalPolicy.halfDayThresholdMinutes },
             )
           : null;
 
@@ -417,7 +418,7 @@ class CorrectionService {
         if (pauseRequested && !punchRequested) {
           // The punches did not move, so late/early (including any waiver) and
           // explicit statuses stay as recorded; only the durations change.
-          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes);
+          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes - pausedMinutes);
           lateMinutes = Number(previous.lateMinutes || 0);
           earlyMinutes = Number(previous.earlyMinutes || 0);
           // On a rest day or holiday every worked minute was booked as overtime.
@@ -439,7 +440,7 @@ class CorrectionService {
           lateMinutes = calculateLateMinutes(shift.startTime, shift.graceMinutes, checkIn, timeZone);
           attendanceStatus = lateMinutes > 0 ? "LATE" : "PRESENT";
         } else if (checkIn && checkOut) {
-          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes);
+          workingMinutes = Math.max(0, minutesBetween(checkIn, checkOut) - breakMinutes - lunchMinutes - pausedMinutes);
         }
 
         const attendance = await tx.attendance.upsert({
