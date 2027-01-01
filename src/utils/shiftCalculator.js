@@ -120,7 +120,7 @@ const evaluateAttendanceAgainstShift = (
   breakMinutes = 0,
   options = {}
 ) => {
-  const { timeZone = DEFAULT_TIMEZONE, halfDayThresholdMinutes = null, lunchMinutes = 0 } = options;
+  const { timeZone = DEFAULT_TIMEZONE, halfDayThresholdMinutes = null, lunchMinutes = 0, pausedMinutes = 0 } = options;
   const configuredTotalMinutes = Number(shift.totalWorkingMinutes);
   const scheduledMinutes = Number.isFinite(configuredTotalMinutes) && configuredTotalMinutes > 0
     ? configuredTotalMinutes
@@ -151,7 +151,8 @@ const evaluateAttendanceAgainstShift = (
     const outMins = parseTimeToMinutes(checkOutTime, timeZone);
     elapsedMinutes = outMins >= inMins ? outMins - inMins : 1440 - inMins + outMins;
   }
-  const workingMinutes = Math.max(0, elapsedMinutes - totalPauseMinutes);
+  const actualPausedMinutes = Math.max(0, parseInt(pausedMinutes, 10) || 0);
+  const workingMinutes = Math.max(0, elapsedMinutes - totalPauseMinutes - actualPausedMinutes);
   const earlyMinutes = shift.flexiblePunching ? 0 : calculateEarlyMinutes(shift.endTime, checkOutTime, shift.startTime, timeZone);
   const overtimeMinutes = Math.max(0, workingMinutes - scheduledWorkMinutes);
   const halfDayThreshold = Number.isFinite(halfDayThresholdMinutes) && halfDayThresholdMinutes > 0 ? halfDayThresholdMinutes : Math.floor(scheduledWorkMinutes / 2);

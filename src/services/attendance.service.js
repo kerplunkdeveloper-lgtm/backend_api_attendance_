@@ -1236,15 +1236,16 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
 
   // Auto-close either kind of pause at checkout and keep break/lunch totals separate.
   const activePauseStart = attendance.events?.[0];
-  const activePauseType = activePauseStart?.type === "BREAK_START" ? "BREAK" : activePauseStart?.type === "LUNCH_START" ? "LUNCH" : null;
+  const activePauseType = pauseTypeStartedBy(activePauseStart);
   const autoClosedPauseDuration = activePauseType
     ? Math.max(0, Math.floor((checkOutTime.getTime() - new Date(activePauseStart.timestamp).getTime()) / 60000))
     : 0;
   const totalBreakMinutes = (attendance.breakMinutes || 0) + (activePauseType === "BREAK" ? autoClosedPauseDuration : 0);
   const totalLunchMinutes = (attendance.lunchMinutes || 0) + (activePauseType === "LUNCH" ? autoClosedPauseDuration : 0);
+  const totalPausedMinutes = (attendance.pausedMinutes || 0) + (activePauseType === "PAUSE" ? autoClosedPauseDuration : 0);
   const totalPauseMinutes = totalBreakMinutes + totalLunchMinutes;
   const elapsedMinutes = Math.max(0, Math.floor((checkOutTime.getTime() - new Date(attendance.checkIn).getTime()) / 60000));
-  const calculatedWorkingMinutes = Math.max(0, elapsedMinutes - totalPauseMinutes);
+  const calculatedWorkingMinutes = Math.max(0, elapsedMinutes - totalPauseMinutes - totalPausedMinutes);
   let metrics;
   if (isNonWorkingDay) {
     // 100% of working time on a rest day / holiday / leave day is logged as Overtime (OT)
@@ -1275,6 +1276,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
     metrics = evaluateAttendanceAgainstShift({ ...shift, flexiblePunching, graceMinutes: await getLateGraceMinutes(organizationId, shift.graceMinutes) }, attendance.checkIn, checkOutTime, totalBreakMinutes, {
       timeZone: timezone,
       lunchMinutes: totalLunchMinutes,
+      pausedMinutes: totalPausedMinutes,
       halfDayThresholdMinutes: policy.halfDayThresholdMinutes,
     });
 
@@ -1389,7 +1391,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
       await tx.attendanceEvent.create({
         data: {
           attendanceId: attendance.id,
-          type: activePauseType === "LUNCH" ? "LUNCH_END" : "BREAK_END",
+          type: pauseTypes[activePauseType].end,
           timestamp: checkOutTime,
           latitude: latitude ? String(latitude) : null,
           longitude: longitude ? String(longitude) : null,
@@ -1408,6 +1410,7 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
         workingMinutes: metrics.workingMinutes,
         breakMinutes: totalBreakMinutes,
         lunchMinutes: totalLunchMinutes,
+        pausedMinutes: totalPausedMinutes,
         lateMinutes: metrics.lateMinutes !== undefined ? metrics.lateMinutes : (attendance.lateMinutes || 0),
         earlyMinutes: metrics.earlyMinutes || 0,
         overtimeMinutes: metrics.overtimeMinutes || 0,
@@ -1598,7 +1601,11 @@ const checkOut = async ({ userId, employeeId, organizationId, latitude, longitud
 const pauseTypes = {
   BREAK: { start: "BREAK_START", end: "BREAK_END", field: "breakMinutes", label: "Break" },
   LUNCH: { start: "LUNCH_START", end: "LUNCH_END", field: "lunchMinutes", label: "Lunch" },
+  PAUSE: { start: "PAUSE_START", end: "PAUSE_END", field: "pausedMinutes", label: "Shift pause" },
 };
+
+/** "BREAK" | "LUNCH" | "PAUSE" when the event opens one, otherwise null. */
+const pauseTypeStartedBy = (event) => Object.keys(pauseTypes).find((kind) => pauseTypes[kind].start === event?.type) || null;
 
 const startPause = async ({ userId, employeeId, organizationId, latitude, longitude, accuracy, timestamp, actorRole = null, pauseType = "BREAK" }) => {
   const config = pauseTypes[pauseType] || pauseTypes.BREAK;
@@ -1608,8 +1615,9 @@ const startPause = async ({ userId, employeeId, organizationId, latitude, longit
   const attendance = await findOpenAttendance(employee.id, organizationId, eventTime, { events: { orderBy: { timestamp: "desc" } }, shift: true });
   if (!attendance?.checkIn) { const error = new Error(`You must punch in before taking ${config.label.toLowerCase()}`); error.statusCode = 400; throw error; }
   if (attendance.checkOut) { const error = new Error(`Cannot take ${config.label.toLowerCase()} after punching out`); error.statusCode = 400; throw error; }
-  const lastEvent = attendance.events[0];
-  if (lastEvent && (lastEvent.type === "BREAK_START" || lastEvent.type === "LUNCH_START")) { const error = new Error(`You are already on ${lastEvent.type === "LUNCH_START" ? "lunch" : "a break"}`); error.statusCode = 400; throw error; }
+  const openType = pauseTypeStartedBy(attendance.events[0]);
+  if (openType) { const error = new Error(openType === "PAUSE" ? "Your shift is paused. Continue the shift first" : `You are already on ${openType === "LUNCH" ? "lunch" : "a break"}`); error.statusCode = 400; throw error; }
+  if (pauseType === "PAUSE" && !isFlexiblePunching(employee, attendance.shift)) { const error = new Error("Pause shift is available only on flexible shifts"); error.statusCode = 400; throw error; }
   const location = await assertPauseGeofence({ organizationId, employee, attendance, latitude, longitude, accuracy, label: config.label, userId, actorRole });
   const event = await prisma.attendanceEvent.create({ data: { attendanceId: attendance.id, type: config.start, timestamp: eventTime, latitude: latitude ? String(latitude) : null, longitude: longitude ? String(longitude) : null, isBypassed: location.isBypassed, bypassReason: location.bypassReason } });
   
@@ -1657,7 +1665,10 @@ const endPause = async ({ userId, employeeId, organizationId, latitude, longitud
       summary: `ended ${config.label.toLowerCase()} (Duration: ${formatDurationSeconds(durationSeconds)})`,
       type: "ATTENDANCE",
     });
-    const allowedMinutes = config.label === "Break"
+    // A shift pause has no allowance, so it can never exceed one.
+    const allowedMinutes = pauseType === "PAUSE"
+      ? 0
+      : config.label === "Break"
       ? (attendance.shift?.breakIncluded === false ? 0 : Number(attendance.shift?.breakMinutes || 0))
       : (attendance.shift?.lunchIncluded === false ? 0 : Number(attendance.shift?.lunchMinutes || 0));
     if (allowedMinutes > 0 && durationMinutes > allowedMinutes) {
@@ -1673,13 +1684,15 @@ const endPause = async ({ userId, employeeId, organizationId, latitude, longitud
     console.warn("[PauseNotification] Failed to alert reviewers:", err.message);
   }
 
-  return { success: true, message: `${config.label} ended. Duration: ${formatDurationSeconds(durationSeconds)}`, durationMinutes, durationSeconds, totalBreakMinutes: updatedAttendance.breakMinutes, totalLunchMinutes: updatedAttendance.lunchMinutes, attendance: updatedAttendance };
+  return { success: true, message: `${config.label} ended. Duration: ${formatDurationSeconds(durationSeconds)}`, durationMinutes, durationSeconds, totalBreakMinutes: updatedAttendance.breakMinutes, totalLunchMinutes: updatedAttendance.lunchMinutes, totalPausedMinutes: updatedAttendance.pausedMinutes, attendance: updatedAttendance };
 };
 
 const startBreak = (args) => startPause({ ...args, pauseType: "BREAK" });
 const endBreak = (args) => endPause({ ...args, pauseType: "BREAK" });
 const startLunch = (args) => startPause({ ...args, pauseType: "LUNCH" });
 const endLunch = (args) => endPause({ ...args, pauseType: "LUNCH" });
+const startShiftPause = (args) => startPause({ ...args, pauseType: "PAUSE" });
+const endShiftPause = (args) => endPause({ ...args, pauseType: "PAUSE" });
 
 const getBreakDetails = async ({ userId, employeeId, organizationId, attendanceId }) => {
   let attendance;
@@ -1757,7 +1770,7 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
   const existingAttendance = prisma.attendance?.findUnique
     ? await prisma.attendance.findUnique({
         where: { employeeId_date: { employeeId, date: targetDate } },
-        select: { breakMinutes: true, lunchMinutes: true, status: true, checkIn: true, checkOut: true },
+        select: { breakMinutes: true, lunchMinutes: true, pausedMinutes: true, status: true, checkIn: true, checkOut: true },
       })
     : null;
   const existingBreakMinutes = Number(existingAttendance?.breakMinutes || 0);
@@ -1802,7 +1815,7 @@ const adminMarkAttendance = async ({ adminUserId, organizationId, employeeId, da
       normalizedCheckIn,
       normalizedCheckOut,
       correctedBreakMinutes,
-      { timeZone: timezone, halfDayThresholdMinutes: policy.halfDayThresholdMinutes, lunchMinutes: correctedLunchMinutes }
+      { timeZone: timezone, halfDayThresholdMinutes: policy.halfDayThresholdMinutes, lunchMinutes: correctedLunchMinutes, pausedMinutes: existingAttendance?.pausedMinutes }
     );
     workingMinutes = metrics.workingMinutes;
     lateMinutes = metrics.lateMinutes;
@@ -2115,11 +2128,7 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
   );
   const clockedIn = hasCheckedIn && !hasCheckedOut;
   const activePauseEvent = attendance?.events?.[0];
-  const activePauseType = activePauseEvent?.type === "LUNCH_START"
-    ? "LUNCH"
-    : activePauseEvent?.type === "BREAK_START"
-    ? "BREAK"
-    : null;
+  const activePauseType = pauseTypeStartedBy(activePauseEvent);
   const isOnBreak = Boolean(clockedIn && activePauseType);
   const isWorkFromHome = Boolean(
     attendance?.status === "WORK_FROM_HOME" ||
@@ -2141,7 +2150,8 @@ const getTodayStatus = async (userId, organizationId, role = "EMPLOYEE") => {
     isWorkFromHome,
     totalBreakMinutes: attendance?.breakMinutes || 0,
     totalLunchMinutes: attendance?.lunchMinutes || 0,
-    totalPauseMinutes: (attendance?.breakMinutes || 0) + (attendance?.lunchMinutes || 0),
+    totalPausedMinutes: attendance?.pausedMinutes || 0,
+    totalPauseMinutes: (attendance?.breakMinutes || 0) + (attendance?.lunchMinutes || 0) + (attendance?.pausedMinutes || 0),
     employee: {
       id: employee.id,
       name: `${employee.firstName} ${employee.lastName || ""}`.trim(),
@@ -2244,15 +2254,11 @@ const getLiveToday = async (organizationId, { from, to } = {}) => {
     const name = `${employee.firstName || ""} ${employee.lastName || ""}`.trim() || "Team member";
     const clockedIn = isToday && Boolean(attendance?.checkIn && !attendance?.checkOut && attendance?.date?.getTime() === today.getTime());
     const latestEvent = isToday && attendance?.date?.getTime() === today.getTime() ? attendance?.events?.[0] : null;
-    const activePauseType = clockedIn && latestEvent?.type === "BREAK_START"
-      ? "BREAK"
-      : clockedIn && latestEvent?.type === "LUNCH_START"
-        ? "LUNCH"
-        : null;
+    const activePauseType = clockedIn ? pauseTypeStartedBy(latestEvent) : null;
     const activePauseMinutes = activePauseType && latestEvent?.timestamp
       ? Math.max(0, Math.floor((Date.now() - new Date(latestEvent.timestamp).getTime()) / 60000))
       : 0;
-    const completedPauseCount = records.reduce((sum, record) => sum + (record.events?.filter((event) => event.type === "BREAK_END" || event.type === "LUNCH_END").length || 0), 0);
+    const completedPauseCount = records.reduce((sum, record) => sum + (record.events?.filter((event) => event.type === "BREAK_END" || event.type === "LUNCH_END" || event.type === "PAUSE_END").length || 0), 0);
     const location = attendance
       ? attendance.checkInLocation || attendance.branch?.name || employee.branch?.name || "Location not shared"
       : null;
@@ -3162,6 +3168,14 @@ const syncOfflinePunches = async (userId, organizationId, punches) => {
           result = await endLunch({ userId, organizationId, latitude, longitude, accuracy, timestamp });
           break;
 
+        case "PAUSE_START":
+          result = await startShiftPause({ userId, organizationId, latitude, longitude, accuracy, timestamp });
+          break;
+
+        case "PAUSE_END":
+          result = await endShiftPause({ userId, organizationId, latitude, longitude, accuracy, timestamp });
+          break;
+
         default:
           results.push({ localId, status: "FAILED", reason: `Unknown punch type: ${type}` });
           failed++;
@@ -3207,6 +3221,8 @@ module.exports = {
   endBreak,
   startLunch,
   endLunch,
+  startShiftPause,
+  endShiftPause,
   getBreakDetails,
   adminMarkAttendance,
   getTodayStatus,

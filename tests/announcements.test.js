@@ -81,8 +81,14 @@ describe("posting announcements", () => {
     await assert.rejects(announcements.create("org-1", worker, { title: "x", body: "y" }), (e) => e.statusCode === 403);
   });
 
-  it("validates title, message and expiry", async () => {
-    await assert.rejects(announcements.create("org-1", admin, { title: "  ", body: "ok" }), /Title is required/);
+  it("needs at least one of title, message or image", async () => {
+    await assert.rejects(announcements.create("org-1", admin, { title: "  ", body: "" }), /Add an image, a title or a message/);
+    const messageOnly = await announcements.create("org-1", admin, { body: "Just a note" });
+    assert.equal(messageOnly.title, "");
+    assert.equal(notifications[0].message, "Just a note");
+  });
+
+  it("validates lengths and expiry", async () => {
     await assert.rejects(announcements.create("org-1", admin, { title: "ok", body: "x".repeat(2001) }), /2000 characters/);
     await assert.rejects(announcements.create("org-1", admin, { title: "ok", body: "ok", expiresAt: "2020-01-01" }), /future/);
     await assert.rejects(announcements.create("org-1", admin, { title: "ok", body: "ok", expiresAt: "nope" }), /valid expiry/);
@@ -154,6 +160,15 @@ describe("changing announcements", () => {
     rows[1].expiresAt = new Date(Date.now() + 1000);
     const updated = await announcements.update("org-1", admin, "theirs", { expiresAt: null });
     assert.equal(updated.expiresAt, null);
+  });
+
+  it("edits text, keeps an image-only post valid and refuses to empty a post", async () => {
+    rows[0].imageUrl = "https://example.com/a.png";
+    const edited = await announcements.update("org-1", hr, "mine", { title: "", body: "", pinned: "true" });
+    assert.deepEqual([edited.title, edited.body, edited.pinned], ["", "", true]);
+    await assert.rejects(announcements.update("org-1", hr, "mine", { removeImage: "true" }), /Add an image, a title or a message/);
+    const swapped = await announcements.update("org-1", hr, "mine", { title: "Back", removeImage: "true" });
+    assert.equal(swapped.imageUrl, null);
   });
 
   it("returns 404 for a post in another organization", async () => {

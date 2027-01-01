@@ -47,6 +47,9 @@ router.post("/break-start", denyCompanyAdminSelfPunch, validate(schemas.checkIn)
 router.post("/break-end", denyCompanyAdminSelfPunch, validate(schemas.checkIn), attendanceController.endBreak);
 router.post("/lunch-start", denyCompanyAdminSelfPunch, validate(schemas.checkIn), attendanceController.startLunch);
 router.post("/lunch-end", denyCompanyAdminSelfPunch, validate(schemas.checkIn), attendanceController.endLunch);
+// Flexible-shift "Pause shift": not worked time, separate from breaks and lunch
+router.post("/pause-start", denyCompanyAdminSelfPunch, validate(schemas.checkIn), attendanceController.startShiftPause);
+router.post("/pause-end", denyCompanyAdminSelfPunch, validate(schemas.checkIn), attendanceController.endShiftPause);
 
 // Offline sync — batch sync locally-queued punches when internet is restored
 router.post("/sync-offline", denyCompanyAdminSelfPunch, attendanceController.syncOfflinePunches);

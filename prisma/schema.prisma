@@ -46,6 +46,8 @@ enum AttendanceEventType {
   BREAK_END
   LUNCH_START
   LUNCH_END
+  PAUSE_START
+  PAUSE_END
 }
 
 enum RequestStatus {
@@ -1275,6 +1277,8 @@ model Attendance {
   workingMinutes       Int              @default(0)
   breakMinutes         Int              @default(0)
   lunchMinutes         Int              @default(0)
+  // Flexible-shift "Pause shift" time: not worked, but neither a break nor lunch.
+  pausedMinutes        Int              @default(0)
   // Captured when the day is completed so later policy changes do not
   // recalculate historical break/lunch deductions.
   breakDeductionEnabledSnapshot Boolean?

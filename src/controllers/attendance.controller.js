@@ -134,6 +134,22 @@ class AttendanceController {
       return res.status(200).json(result);
     } catch (error) { return fail(res, error); }
   }
+  async startShiftPause(req, res) {
+    try {
+      const { latitude, longitude, accuracy, timestamp } = req.body;
+      const result = await attendanceService.startShiftPause({ userId: req.user.id, employeeId: req.user.employee?.id, organizationId: req.user.organizationId, latitude, longitude, accuracy, timestamp });
+      return res.status(200).json(result);
+    } catch (error) { return fail(res, error); }
+  }
+
+  async endShiftPause(req, res) {
+    try {
+      const { latitude, longitude, accuracy, timestamp } = req.body;
+      const result = await attendanceService.endShiftPause({ userId: req.user.id, employeeId: req.user.employee?.id, organizationId: req.user.organizationId, latitude, longitude, accuracy, timestamp });
+      return res.status(200).json(result);
+    } catch (error) { return fail(res, error); }
+  }
+
   async getTodayStatus(req, res) {
     try {
       const result = await attendanceService.getTodayStatus(
@@ -339,7 +355,7 @@ class AttendanceController {
       if (punches.length > 100) {
         return res.status(400).json({ success: false, message: "A maximum of 100 offline punches can be synced at once" });
       }
-      const allowedTypes = new Set(["CHECK_IN", "CHECK_OUT", "BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END", "WFH_CHECK_IN"]);
+      const allowedTypes = new Set(["CHECK_IN", "CHECK_OUT", "BREAK_START", "BREAK_END", "LUNCH_START", "LUNCH_END", "PAUSE_START", "PAUSE_END", "WFH_CHECK_IN"]);
       const now = Date.now();
       const oldestAllowed = now - 31 * 24 * 60 * 60 * 1000;
       for (const punch of punches) {

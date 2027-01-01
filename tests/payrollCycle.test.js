@@ -33,6 +33,35 @@ describe("weekly-off overtime hours setting", () => {
     assert.deepEqual(result, { overtimeMinutes: 90, overtimeHours: 1.5 });
   });
 
+  it("keeps the paid weekly off and holiday when the employee punches in but not out", () => {
+    const day = new Date("2026-11-01T09:00:00Z"); // Sunday
+    for (const [workingDays, holidays] of [[[1, 2, 3, 4, 5, 6], []], [[0, 1, 2, 3, 4, 5, 6], ["2026-11-01"]]]) {
+      for (const checkOut of [null, new Date("2026-11-01T11:00:00Z")]) {
+        const [row] = buildDailyPayrollLedger({
+          period: { start: new Date("2026-11-01"), end: new Date("2026-11-01") },
+          asOf: new Date("2026-12-01"),
+          todayKey: "2026-12-01",
+          workingDays: new Set(workingDays),
+          holidayKeys: new Set(holidays),
+          holidayByKey: new Map(),
+          companyLeaveByKey: new Map(),
+          permissionMinutesByKey: new Map(),
+          approvedOvertimeByKey: new Map(),
+          approvedDayOffWorkKeys: new Set(),
+          attendanceByKey: new Map([["2026-11-01", { status: "PRESENT", checkIn: day, checkOut, workingMinutes: checkOut ? 120 : 0 }]]),
+          unpaidLeaveKeys: new Set(),
+          halfDayLeaveByKey: new Map(),
+          dailyRate: 1000,
+          hourlyRate: 125,
+          requiredProductiveMinutes: 480,
+          overtimeMultiplier: 1.5,
+        });
+        assert.equal(row.hoursShortfallDeduction, 0);
+        assert.equal(row.earnedSalary, 1000);
+      }
+    }
+  });
+
   it("counts and pays week-off hours only after checkout and approval", () => {
     const period = getPayrollPeriod(2, 2027, 1, 7);
     const ledgerFor = (checkOut, weeklyOffWorkCountsAsOvertime = false, approved = true) => buildDailyPayrollLedger({

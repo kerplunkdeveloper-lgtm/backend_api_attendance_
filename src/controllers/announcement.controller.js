@@ -26,6 +26,6 @@ module.exports = {
   image,
   list: handle((req) => announcementService.list(req.user.organizationId, req.user)),
   create: handle((req) => announcementService.create(req.user.organizationId, req.user, req.body, req.file), 201),
-  update: handle((req) => announcementService.update(req.user.organizationId, req.user, req.params.id, req.body)),
+  update: handle((req) => announcementService.update(req.user.organizationId, req.user, req.params.id, req.body, req.file)),
   remove: handle((req) => announcementService.remove(req.user.organizationId, req.user, req.params.id)),
 };

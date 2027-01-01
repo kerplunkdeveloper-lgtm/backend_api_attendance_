@@ -24,9 +24,9 @@ const isTrue = (value) => value === true || value === "true";
 
 const canManage = (role) => MANAGE_ROLES.includes(role);
 
+/** Title and message are both optional: an image alone is a valid post. */
 const cleanText = (label, value, max) => {
   const text = String(value ?? "").trim();
-  if (!text) fail(`${label} is required.`);
   if (text.length > max) fail(`${label} must be ${max} characters or fewer.`);
   return text;
 };
@@ -39,6 +39,10 @@ const parseExpiry = (value) => {
   if (Number.isNaN(date.getTime())) fail("Enter a valid expiry date.");
   if (date.getTime() <= Date.now()) fail("The expiry date must be in the future.");
   return date;
+};
+
+const requireContent = (title, body, hasImage) => {
+  if (!title && !body && !hasImage) fail("Add an image, a title or a message.");
 };
 
 const s3KeyOf = (reference) => String(reference || "").match(/^s3:\/\/[^/]+\/(.+)$/)?.[1] || null;
@@ -183,6 +187,7 @@ async function create(organizationId, user, payload = {}, file = null) {
   const title = cleanText("Title", payload.title, MAX_TITLE);
   const body = cleanText("Message", payload.body, MAX_BODY);
   const expiresAt = parseExpiry(payload.expiresAt);
+  requireContent(title, body, Boolean(file));
 
   const imageUrl = file ? await storeImage(organizationId, file) : null;
 
@@ -204,7 +209,8 @@ async function create(organizationId, user, payload = {}, file = null) {
     throw error;
   }
   // Multipart form fields arrive as strings.
-  const notified = String(payload.notify) === "false" ? 0 : await notifyEveryone(organizationId, user.id, title);
+  const summary = title || body.slice(0, MAX_TITLE) || "A new image was posted.";
+  const notified = String(payload.notify) === "false" ? 0 : await notifyEveryone(organizationId, user.id, summary);
   return { ...withState(created), notified };
 }
 
@@ -219,18 +225,32 @@ async function findEditable(organizationId, user, id) {
   return existing;
 }
 
-async function update(organizationId, user, id, payload = {}) {
-  await findEditable(organizationId, user, id);
+async function update(organizationId, user, id, payload = {}, file = null) {
+  const existing = await findEditable(organizationId, user, id);
   const expiresAt = parseExpiry(payload.expiresAt);
-  const updated = await prisma.announcement.update({
-    where: { id },
-    data: {
-      ...(payload.title !== undefined ? { title: cleanText("Title", payload.title, MAX_TITLE) } : {}),
-      ...(payload.body !== undefined ? { body: cleanText("Message", payload.body, MAX_BODY) } : {}),
-      ...(payload.pinned !== undefined ? { pinned: payload.pinned === true } : {}),
-      ...(expiresAt !== undefined ? { expiresAt } : {}),
-    },
-  });
+  const title = payload.title !== undefined ? cleanText("Title", payload.title, MAX_TITLE) : undefined;
+  const body = payload.body !== undefined ? cleanText("Message", payload.body, MAX_BODY) : undefined;
+  const removeImage = isTrue(payload.removeImage);
+  requireContent(title ?? existing.title, body ?? existing.body, Boolean(file || (existing.imageUrl && !removeImage)));
+
+  const imageUrl = file ? await storeImage(organizationId, file) : removeImage ? null : undefined;
+  let updated;
+  try {
+    updated = await prisma.announcement.update({
+      where: { id },
+      data: {
+        ...(title !== undefined ? { title } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(imageUrl !== undefined ? { imageUrl } : {}),
+        ...(payload.pinned !== undefined ? { pinned: isTrue(payload.pinned) } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+      },
+    });
+  } catch (error) {
+    await discardImage(organizationId, imageUrl);
+    throw error;
+  }
+  if (imageUrl !== undefined) await discardImage(organizationId, existing.imageUrl);
   return withState(updated);
 }
 
