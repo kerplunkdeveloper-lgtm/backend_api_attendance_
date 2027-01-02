@@ -1027,7 +1027,8 @@ model YazhiniCall {
   employeeId             String
   initiatedById          String
   purpose                String
-  status                 String   @default("QUEUED") // QUEUED | INITIATING | IN_PROGRESS | COMPLETED | FAILED | NO_ANSWER | BUSY
+  status                 String   @default("QUEUED") // QUEUED | INITIATING | DISPATCH_UNKNOWN | IN_PROGRESS | COMPLETED | FAILED | NO_ANSWER | BUSY
+  dispatchRequestId      String?  @unique
   employeeConsentAckAt   DateTime
   employeeConsentAckBy   String
   providerConversationId String?  @unique

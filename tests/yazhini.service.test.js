@@ -51,23 +51,81 @@ test("requires HR authorization and a per-call consent acknowledgement", async (
 test("rejects live call when disabled before reading or transmitting employee data", async () => {
   configure("false");
   let dbReads = 0;
-  await assert.rejects(() => yazhini.initiateCall(tenantUser, { purpose: "MISSING_PUNCH", employeeId: "employee-a", employeeConsentAcknowledged: true }, { db: { employee: { findFirst: async () => { dbReads += 1; } } } }), { code: "YAZHINI_LIVE_CALLS_DISABLED" });
+  await assert.rejects(() => yazhini.initiateCall(tenantUser, { purpose: "MISSING_PUNCH", employeeId: "employee-a", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000004" }, { db: { employee: { findFirst: async () => { dbReads += 1; } } } }), { code: "YAZHINI_LIVE_CALLS_DISABLED" });
   assert.equal(dbReads, 0);
 });
 
 test("initiates one synthetic call through the mocked provider and scopes employee lookup to the tenant", async () => {
   configure();
   const calls = [];
+  let callLookupCount = 0;
   const db = {
       employee: { findFirst: async (query) => { assert.equal(query.where.organizationId, "org-a"); return { id: "employee-a", firstName: "Synthetic", lastName: "Employee", phone: "+15550001000", shift: { startTime: "09:00" } }; } },
     organization: { findFirst: async () => ({ name: "Synthetic Workspace" }) },
-    yazhiniCall: { create: async ({ data }) => { assert.equal(data.employeeConsentAckBy, "hr-a"); return { id: "call-a", ...data }; }, update: async ({ data }) => ({ id: "call-a", ...data }) },
+    yazhiniCall: { findFirst: async () => (++callLookupCount === 1 ? null : { id: "call-a", status: "IN_PROGRESS", providerCallSid: "CA-a" }), create: async ({ data }) => { assert.equal(data.employeeConsentAckBy, "hr-a"); return { id: "call-a", ...data }; }, updateMany: async () => ({ count: 1 }) },
   };
-  const result = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true }, { db, provider: { outboundCall: async (body) => { calls.push(body); return { Call: { Sid: "CA-a", Status: "in-progress" } }; } } });
+  const result = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000001" }, { db, provider: { outboundCall: async (body) => { calls.push(body); return { Call: { Sid: "CA-a", Status: "in-progress" } }; } } });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].to, "+15550001000");
   assert.equal(calls[0].callId, "call-a");
   assert.equal(result.status, "IN_PROGRESS");
+});
+
+test("repeated dispatch request IDs return the existing record without another provider call", async () => {
+  configure();
+  let providerCalls = 0;
+  const existing = { id: "already-created", status: "DISPATCH_UNKNOWN", employeeId: "employee-a", purpose: "MISSING_PUNCH", initiatedById: "hr-a" };
+  const db = { yazhiniCall: { findFirst: async () => existing } };
+  const result = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000007" }, { db, provider: { outboundCall: async () => { providerCalls += 1; } } });
+  assert.equal(result, existing);
+  assert.equal(providerCalls, 0);
+});
+
+test("concurrent submissions with one dispatch ID create one row and dispatch once", async () => {
+  configure();
+  const requestId = "00000000-0000-4000-8000-000000000077";
+  let initialLookups = 0;
+  let creates = 0;
+  let providerCalls = 0;
+  let record = null;
+  const db = {
+    employee: { findFirst: async () => ({ id: "employee-a", phone: "+15550001000" }) },
+    organization: { findFirst: async () => ({ name: "Synthetic Workspace" }) },
+    yazhiniCall: {
+      findFirst: async () => { initialLookups += 1; return initialLookups <= 2 ? null : record; },
+      create: async ({ data }) => {
+        creates += 1;
+        if (record) throw Object.assign(new Error("unique dispatch ID"), { code: "P2002" });
+        record = { id: "single-row", ...data };
+        return record;
+      },
+      updateMany: async ({ data }) => { Object.assign(record, data); return { count: 1 }; },
+    },
+  };
+  const provider = { outboundCall: async () => { providerCalls += 1; return { Call: { Sid: "CA-one", Status: "queued" } }; } };
+  const input = { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: requestId };
+  const results = await Promise.all([yazhini.initiateCall(tenantUser, input, { db, provider }), yazhini.initiateCall(tenantUser, input, { db, provider })]);
+  assert.equal(creates, 2);
+  assert.equal(providerCalls, 1);
+  assert.equal(results[0].id, results[1].id);
+});
+
+test("ambiguous provider errors are recorded as unknown and do not authorize an automatic resend", async () => {
+  configure();
+  const updates = [];
+  const call = { id: "dispatch-call", status: "INITIATING" };
+  const db = {
+    employee: { findFirst: async () => ({ id: "employee-a", phone: "+15550001000" }) },
+    organization: { findFirst: async () => ({ name: "Synthetic Workspace" }) },
+    yazhiniCall: {
+      findFirst: async () => null,
+      create: async () => call,
+      updateMany: async ({ data }) => { updates.push(data); Object.assign(call, data); return { count: 1 }; },
+    },
+  };
+  await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000008" }, { db, provider: { outboundCall: async () => { throw new Error("socket timeout"); } } }), /socket timeout/);
+  assert.equal(call.status, "DISPATCH_UNKNOWN");
+  assert.equal(updates[0].outcomeCode, "DISPATCH_RESULT_UNKNOWN");
 });
 
 test("rejects an employee from another tenant without invoking the provider", async () => {
@@ -78,7 +136,8 @@ test("rejects an employee from another tenant without invoking the provider", as
     organization: { findFirst: async () => ({ name: "Synthetic Workspace" }) },
     yazhiniCall: { create: async () => assert.fail("must not create call"), update: async () => assert.fail("must not update call") },
   };
-  await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-in-org-b", purpose: "LEAVE_STATUS", employeeConsentAcknowledged: true }, { db, provider: { outboundCall: async () => { providerCalls += 1; } } }), { statusCode: 404 });
+  db.yazhiniCall = { findFirst: async () => null };
+  await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-in-org-b", purpose: "LEAVE_STATUS", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000002" }, { db, provider: { outboundCall: async () => { providerCalls += 1; } } }), { statusCode: 404 });
   assert.equal(providerCalls, 0);
 });
 
@@ -107,6 +166,16 @@ test("provider adapter uses the authenticated Exotel flow API with recording dis
   assert.equal(response.Call.Sid, "sid-test");
 });
 
+test("provider adapter distinguishes definite rejection from an uncertain network outcome", async () => {
+  const config = { apiKey: "test-key", apiToken: "test-token", accountSid: "acct-test", callerId: "synthetic-exophone", mode: "voice-agent-flow", flowUrl: "https://my.in.exotel.com/acct-test/exoml/start_voice/12345", enabled: true, callContextBridgeVerified: true, sessionWebhookToken: "session-secret", toolSharedSecret: "tool-secret" };
+  const rejected = yazhini.createExotelProvider({ ...config, fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({}) }) });
+  const uncertain = yazhini.createExotelProvider({ ...config, fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) });
+  const timedOut = yazhini.createExotelProvider({ ...config, fetchImpl: async () => { throw new Error("socket timeout"); } });
+  await assert.rejects(() => rejected.outboundCall({ to: "+15550001000", callId: "call-a" }), (error) => error.dispatchOutcome === "rejected");
+  await assert.rejects(() => uncertain.outboundCall({ to: "+15550001000", callId: "call-a" }), (error) => error.dispatchOutcome === "unknown");
+  await assert.rejects(() => timedOut.outboundCall({ to: "+15550001000", callId: "call-a" }), (error) => error.dispatchOutcome === "unknown");
+});
+
 test("provider adapter sends the default authenticated HTTPS callback for flow mode", async () => {
   let request;
   const provider = yazhini.createExotelProvider({ apiKey: "key", apiToken: "token", accountSid: "acct", callerId: "number", mode: "voice-agent-flow", flowUrl: "https://my.in.exotel.com/acct-test/exoml/start_voice/12345", enabled: true, callContextBridgeVerified: true, sessionWebhookToken: "session-secret", toolSharedSecret: "tool-secret", callbackUrl: "https://hrms.invalid/api/ai/yazhini/provider-webhook", callbackToken: "mock-callback-secret", fetchImpl: async (url, init) => { request = init; return { ok: true, json: async () => ({ Call: { Sid: "sid", Status: "queued" } }) }; } });
@@ -114,6 +183,7 @@ test("provider adapter sends the default authenticated HTTPS callback for flow m
   const form = new URLSearchParams(request.body);
   assert.match(form.get("StatusCallback"), /^https:\/\/hrms\.invalid/);
   assert.equal(new URL(form.get("StatusCallback")).searchParams.get("token"), "mock-callback-secret");
+  assert.equal(new URL(form.get("StatusCallback")).searchParams.get("clocked_call_id"), "call-a");
   assert.deepEqual(form.getAll("StatusCallbackEvents[]"), []);
 });
 
@@ -143,6 +213,72 @@ test("maps only correlated Exotel call IDs to scoped status updates", async () =
   assert.equal(updates[0].where.providerCallSid, "synthetic-sid");
   assert.equal(updates[0].data.status, "NO_ANSWER");
   assert.deepEqual(await yazhini.processExotelStatus({ Status: "completed" }, db), { accepted: false });
+});
+
+test("authenticated status callback binds a lost-response dispatch by its opaque Clocked call ID", async () => {
+  let query;
+  const db = { yazhiniCall: { updateMany: async (params) => { query = params; return { count: 1 }; } } };
+  const result = await yazhini.processExotelStatus({ CallSid: "CA-late", Status: "completed", DateUpdated: "2026-12-30 10:02:00" }, db, "clocked-row-a");
+  assert.deepEqual(result, { accepted: true });
+  assert.equal(query.where.id, "clocked-row-a");
+  assert.equal(query.where.AND[0].OR[0].providerCallSid, null);
+  assert.equal(query.data.providerCallSid, "CA-late");
+  assert.equal(query.data.status, "COMPLETED");
+});
+
+test("authenticated pre-agent Passthru binds only its matching CustomField and CallSid", async () => {
+  process.env.YAZHINI_EXOTEL_CALLBACK_TOKEN = "callback-secret";
+  let query;
+  const db = { yazhiniCall: { updateMany: async (params) => { query = params; return { count: 1 }; } } };
+  await assert.rejects(() => yazhini.processExotelPassthru({ CallSid: "CA-live", CustomField: "yazhini:call-a" }, "wrong", db), { statusCode: 401 });
+  const result = await yazhini.processExotelPassthru({ CallSid: "CA-live", CustomField: "yazhini:call-a" }, "callback-secret", db);
+  assert.deepEqual(result, { accepted: true });
+  assert.equal(query.where.id, "call-a");
+  assert.equal(query.where.AND[0].OR[0].providerCallSid, null);
+  assert.equal(query.data.providerCallSid, "CA-live");
+  assert.equal(query.data.status, "IN_PROGRESS");
+  await assert.rejects(() => yazhini.processExotelPassthru({ CallSid: "CA-live" }, "callback-secret", db), { statusCode: 400 });
+
+  process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "session-secret";
+  const row = { id: "live-row", status: "DISPATCH_UNKNOWN", providerCallSid: null };
+  const liveDb = { yazhiniCall: {
+    updateMany: async ({ where, data }) => {
+      if (where.id !== row.id || !where.status.in.includes(row.status) || (row.providerCallSid && row.providerCallSid !== "CA-live")) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    },
+    findFirst: async ({ where }) => where.providerCallSid === row.providerCallSid && row.status === "IN_PROGRESS" ? { id: row.id } : null,
+  } };
+  await yazhini.processExotelPassthru({ CallSid: "CA-live", CustomField: "yazhini:live-row" }, "callback-secret", liveDb);
+  const session = await yazhini.createExotelSessionStartResponse({ external_id: "CA-live" }, "session-secret", liveDb, { attempts: 1 });
+  assert.equal(session.session_constants.clocked_call_id, "live-row");
+});
+
+test("Session Start retries the narrow response-commit race and atomically binds the SID", async () => {
+  process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "session-secret";
+  const row = { id: "race-row", status: "INITIATING", providerCallSid: null };
+  let lookups = 0;
+  let update;
+  const db = { yazhiniCall: {
+    findFirst: async () => (++lookups < 3 ? null : { id: row.id }),
+    updateMany: async (params) => { update = params; Object.assign(row, params.data); return { count: 1 }; },
+  } };
+  const response = await yazhini.createExotelSessionStartResponse({ external_id: "CA-race" }, "session-secret", db, { attempts: 4, delayMs: 1 });
+  assert.equal(lookups, 3);
+  assert.equal(response.session_constants.clocked_call_id, "race-row");
+  assert.equal(row.providerCallSid, "CA-race");
+  assert.equal(update.where.OR[1].providerCallSid, "CA-race");
+});
+
+test("status callbacks cannot regress a terminal status or overwrite a newer terminal callback", async () => {
+  const updates = [];
+  const db = { yazhiniCall: { updateMany: async (query) => { updates.push(query); return { count: 0 }; } } };
+  await yazhini.processExotelStatus({ CallSid: "synthetic-sid", Status: "in-progress", DateUpdated: "2026-12-30 10:00:00" }, db);
+  await yazhini.processExotelStatus({ CallSid: "synthetic-sid", Status: "no-answer", DateUpdated: "2026-12-30 10:01:00" }, db);
+  assert.deepEqual(updates[0].where.status.in, ["INITIATING", "QUEUED", "IN_PROGRESS"]);
+  assert.deepEqual(updates[1].where.status.in, ["INITIATING", "QUEUED", "IN_PROGRESS", "DISPATCH_UNKNOWN"]);
+  assert.equal(updates[1].where.sessionEndEventAt, null);
+  assert.deepEqual(updates[1].where.OR, [{ endedAt: null }, { endedAt: { lt: new Date("2026-12-30T10:01:00Z") } }]);
 });
 
 test("tool outcome capture checks the secret and only writes active call records", async () => {
@@ -183,16 +319,22 @@ test("session start authenticates Exotel and maps its call SID to an internal pe
     updateMany: async (query) => { updates.push(query); return { count: 1 }; },
   } };
   await assert.rejects(() => yazhini.createExotelSessionStartResponse({ external_id: "CA-synthetic" }, "wrong", db), { statusCode: 401 });
-  assert.deepEqual(await yazhini.createExotelSessionStartResponse({ external_id: "CA-synthetic", conversation_id: "conversation-synthetic" }, "session-secret", db), { session_constants: { clocked_call_id: "internal-call-id" } });
+  const response = await yazhini.createExotelSessionStartResponse({ external_id: "CA-synthetic", conversation_id: "conversation-synthetic" }, "session-secret", db);
+  assert.equal(response.session_constants.clocked_call_id, "internal-call-id");
+  assert.equal(yazhini.verifyToolToken(response.session_constants.clocked_tool_token, "internal-call-id"), true);
+  assert.equal(yazhini.verifyToolToken(response.session_constants.clocked_tool_token, "different-call"), false);
+  assert.equal(yazhini.verifyToolToken(response.session_constants.clocked_tool_token, "internal-call-id", Date.now() + 60 * 60 * 1000 + 1000), false);
   assert.deepEqual(queries[0].where, { providerCallSid: "CA-synthetic", status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } });
-  assert.deepEqual(updates[0].where, { id: "internal-call-id", status: { in: ["INITIATING", "QUEUED", "IN_PROGRESS"] } });
+  assert.equal(updates[0].where.id, "internal-call-id");
+  assert.equal(updates[0].where.OR[1].providerCallSid, "CA-synthetic");
   assert.equal(updates[0].data.status, "IN_PROGRESS");
+  assert.equal(updates[0].data.providerCallSid, "CA-synthetic");
   assert.equal(updates[0].data.providerConversationId, "conversation-synthetic");
 });
 
 test("session start ends calls with no matching active Clocked record", async () => {
   process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN = "session-secret";
-  const response = await yazhini.createExotelSessionStartResponse({ metadata: { call_sid: "unknown" } }, "session-secret", { yazhiniCall: { findFirst: async () => null } });
+  const response = await yazhini.createExotelSessionStartResponse({ metadata: { call_sid: "unknown" } }, "session-secret", { yazhiniCall: { findFirst: async () => null } }, { attempts: 1 });
   assert.equal(response.call_action.type, "end");
   assert.equal(response.session_constants, undefined);
 });
@@ -297,7 +439,7 @@ test("both provider modes remain non-dispatchable until trusted per-call context
     const status = yazhini.getStatus();
     assert.equal(status.canInitiate, false);
     assert.ok(status.missing.includes("YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED"));
-    await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true }), { code: "YAZHINI_PROVIDER_NOT_CONFIGURED" });
+    await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000005" }), { code: "YAZHINI_PROVIDER_NOT_CONFIGURED" });
   }
 });
 
@@ -313,6 +455,7 @@ test("local mocked HR flow records status and captures a tool outcome with its m
     employee: { findFirst: async (query) => query.where.organizationId === "org-a" ? { id: "employee-a", firstName: "Synthetic", lastName: "Worker", phone: "+15550001001", shift: null } : null },
     organization: { findFirst: async () => ({ name: "Synthetic Org" }) },
     yazhiniCall: {
+      findFirst: async () => state.call,
       create: async ({ data }) => (state.call = { id: "flow-call", ...data }),
       update: async ({ data }) => Object.assign(state.call, data),
       updateMany: async ({ where, data }) => {
@@ -323,7 +466,7 @@ test("local mocked HR flow records status and captures a tool outcome with its m
       },
     },
   };
-  const created = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true }, { db, provider: { outboundCall: async () => ({ Call: { Sid: "flow-sid", Status: "in-progress" } }) } });
+  const created = await yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000003" }, { db, provider: { outboundCall: async () => ({ Call: { Sid: "flow-sid", Status: "in-progress" } }) } });
   assert.equal(created.status, "IN_PROGRESS");
   state.call.identityVerifiedUntil = new Date(Date.now() + 60000);
   state.call.employee = { id: "employee-a", userId: "employee-user", firstName: "Synthetic", lastName: "Worker", shift: null };
@@ -362,7 +505,7 @@ test("dispatch stays blocked until the operator verifies the provider session ma
     assert.equal(status.configured, false, mode);
     assert.equal(status.liveCallsEnabled, true, mode);
     assert.equal(status.canInitiate, false, mode);
-    await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true }, { db }), { code: "YAZHINI_PROVIDER_NOT_CONFIGURED" });
+    await assert.rejects(() => yazhini.initiateCall(tenantUser, { employeeId: "employee-a", purpose: "MISSING_PUNCH", employeeConsentAcknowledged: true, dispatchRequestId: "00000000-0000-4000-8000-000000000006" }, { db }), { code: "YAZHINI_PROVIDER_NOT_CONFIGURED" });
     process.env.YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED = "true";
 
     const adapter = yazhini.createExotelProvider({ apiKey: "test-key", apiToken: "test-token", accountSid: "acct-test", callerId: "synthetic-exophone", mode, streamUrl: "wss://synthetic.invalid/bot", flowUrl: process.env.YAZHINI_EXOTEL_FLOW_URL, enabled: true, callContextBridgeVerified: true, sessionWebhookToken: "session-secret", toolSharedSecret: "tool-secret", fetchImpl: injected });

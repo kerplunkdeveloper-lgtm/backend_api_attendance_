@@ -246,10 +246,7 @@ async function verifyOtp(user, callId, submittedCode, deps = {}) {
 }
 
 async function getVerifiedCall(callId, presentedSecret, db = prisma, now = new Date()) {
-  const expected = String(process.env.YAZHINI_TOOL_SHARED_SECRET || "");
-  const a = Buffer.from(expected);
-  const b = Buffer.from(String(presentedSecret || ""));
-  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw fail("Invalid Yazhini tool credentials.", 401, "INVALID_TOOL_CREDENTIALS");
+  if (!validToolCredential(callId, presentedSecret, now)) throw fail("Invalid Yazhini tool credentials.", 401, "INVALID_TOOL_CREDENTIALS");
   if (!callId || String(callId).length > 64) throw fail("Invalid call reference.", 400, "INVALID_CALL_REFERENCE");
   const call = await db.yazhiniCall.findFirst({
     where: { id: String(callId), providerCallSid: { not: null }, status: { in: ["IN_PROGRESS"] }, identityVerifiedUntil: { gt: now } },
@@ -264,10 +261,7 @@ async function getVerifiedCall(callId, presentedSecret, db = prisma, now = new D
 }
 
 async function getIdentityStatus(callId, presentedSecret, db = prisma, now = new Date()) {
-  const expected = String(process.env.YAZHINI_TOOL_SHARED_SECRET || "");
-  const a = Buffer.from(expected);
-  const b = Buffer.from(String(presentedSecret || ""));
-  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw fail("Invalid Yazhini tool credentials.", 401, "INVALID_TOOL_CREDENTIALS");
+  if (!validToolCredential(callId, presentedSecret, now)) throw fail("Invalid Yazhini tool credentials.", 401, "INVALID_TOOL_CREDENTIALS");
   if (!callId || String(callId).length > 64) throw fail("Invalid call reference.", 400, "INVALID_CALL_REFERENCE");
   const call = await db.yazhiniCall.findFirst({
     where: { id: String(callId), providerCallSid: { not: null }, status: { in: ACTIVE_CALL_STATUSES } },
@@ -276,6 +270,25 @@ async function getIdentityStatus(callId, presentedSecret, db = prisma, now = new
   if (!call) return { verified: false, action: "end_call" };
   const verified = Boolean(call.identityVerifiedUntil && new Date(call.identityVerifiedUntil) > now);
   return { verified, action: verified ? "continue" : "ask_employee_to_open_clocked_app" };
+}
+
+function validToolCredential(callId, credential, now = new Date()) {
+  const expected = String(process.env.YAZHINI_TOOL_SHARED_SECRET || "");
+  const header = typeof credential === "string" ? credential : credential?.header;
+  const provided = Buffer.from(String(header || ""));
+  const expectedBytes = Buffer.from(expected);
+  const headerValid = Boolean(expected && expectedBytes.length === provided.length && crypto.timingSafeEqual(expectedBytes, provided));
+  const token = typeof credential === "object" ? String(credential?.token || "") : "";
+  const match = /^v1\.([A-Za-z0-9_-]{1,64})\.(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!expected || !match || match[1] !== String(callId || "")) return headerValid;
+  const expiresAt = Number(match[2]) * 1000;
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  if (!Number.isFinite(expiresAt) || expiresAt <= nowMs || expiresAt > nowMs + 60 * 60 * 1000 + 1000) return headerValid;
+  const payload = `v1.${match[1]}.${match[2]}`;
+  const signature = Buffer.from(crypto.createHmac("sha256", expected).update(payload).digest("base64url"));
+  const presented = Buffer.from(match[3]);
+  const tokenValid = signature.length === presented.length && crypto.timingSafeEqual(signature, presented);
+  return headerValid || tokenValid;
 }
 
 async function getToolData(call, action, deps = {}) {

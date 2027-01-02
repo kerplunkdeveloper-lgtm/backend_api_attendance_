@@ -211,7 +211,8 @@ test("real Session Start route maps a synthetic active call into the validated r
   assert.equal(result.body.method, "POST");
   assert.match(result.body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.equal(result.body.response.http_code, 200);
-  assert.deepEqual(result.body.response.data, { session_constants: { clocked_call_id: "mapped-synthetic-clocked-call" } });
+  assert.equal(result.body.response.data.session_constants.clocked_call_id, "mapped-synthetic-clocked-call");
+  assert.equal(typeof result.body.response.data.session_constants.clocked_tool_token, "string");
 });
 
 test("real Session Start route fails closed for an unmapped synthetic SID", async (t) => {

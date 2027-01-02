@@ -54,10 +54,12 @@ for (const key of ["YAZHINI_LIVE_CALLS_ENABLED", "YAZHINI_EXOTEL_CALL_CONTEXT_BR
 }
 const toolSecret = String(process.env.YAZHINI_TOOL_SHARED_SECRET || "");
 if (!toolSecret) fail("The protected alpha tool credential is missing.");
+const sessionWebhookToken = String(process.env.YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN || "");
+if (!sessionWebhookToken) fail("The protected alpha Session Start credential is missing.");
 const port = Number(process.env.PORT || 5000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail("Invalid local API port.");
 const apiBase = `http://127.0.0.1:${port}`;
-const request = async (route, body, secret = toolSecret) => {
+const request = async (route, body, secret = "") => {
   const response = await fetch(`${apiBase}${route}`, {
     method: "POST", headers: { "content-type": "application/json", ...(secret ? { "x-yazhini-tool-secret": secret } : {}) },
     body: JSON.stringify(body), signal: AbortSignal.timeout(12000),
@@ -132,6 +134,23 @@ async function main() {
     created.calls.push({ id: callIdUnverified, organizationId });
     await prisma.yazhiniCall.create({ data: callData(callIdUnverified, "UNVERIFIED") });
 
+    const startSession = async (id) => {
+      const row = await prisma.yazhiniCall.findFirst({ where: { id, organizationId }, select: { providerCallSid: true, providerSessionId: true, providerConversationId: true } });
+      // Session Start uses its own Bearer credential, never the tool header.
+      const sessionResponse = await fetch(`${apiBase}/api/ai/yazhini/session-start`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${sessionWebhookToken}` },
+        body: JSON.stringify({ external_id: row.providerCallSid, session_id: row.providerSessionId, conversation_id: row.providerConversationId }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const data = await sessionResponse.json().catch(() => ({}));
+      const constants = data?.response?.data?.session_constants;
+      if (sessionResponse.status !== 200 || constants?.clocked_call_id !== id || !constants?.clocked_tool_token) fail("Synthetic Session Start did not return a bound tool credential.");
+      return constants;
+    };
+    const verifiedSession = await startSession(callId);
+    const unverifiedSession = await startSession(callIdUnverified);
+
     const login = await fetch(`${apiBase}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", "x-device-id": auditMarker }, body: JSON.stringify({ email, password, organizationId, client: "mobile" }), signal: AbortSignal.timeout(12000) });
     const loginData = await login.json().catch(() => ({}));
     const employeeToken = loginData?.data?.accessToken;
@@ -154,23 +173,23 @@ async function main() {
     if (!verified.verified) fail("Synthetic OTP service verification failed.");
 
     const toolCalls = [
-      { name: "identity_status", path: "/api/ai/yazhini/tool-identity-status", body: (id) => ({ callId: id }), data: false },
-      ...["attendance", "leave_balance", "leave_status", "permission", "overtime", "payroll", "shift_details"].map((action) => ({ name: action, path: "/api/ai/yazhini/tool-data", body: (id) => ({ callId: id, action }), data: true })),
-      { name: "hr_ticket", path: "/api/ai/yazhini/tool-ticket", body: (id) => ({ callId: id, subject: "Synthetic Yazhini integration test", description: "Synthetic support ticket created by the Alpha integration test." }), data: true },
-      { name: "hr_escalation", path: "/api/ai/yazhini/tool-escalation", body: (id) => ({ callId: id, subject: "Synthetic Yazhini integration test escalation", description: "Synthetic escalation created by the Alpha integration test." }), data: true },
-      { name: "outcome_capture", path: "/api/ai/yazhini/tool-outcome", body: (id) => ({ callId: id, outcomeCode: "SYNTHETIC_TEST", employeeResponse: "Synthetic response only." }), data: true },
+      { name: "identity_status", path: "/api/ai/yazhini/tool-identity-status", body: (session) => ({ callId: session.clocked_call_id, toolToken: session.clocked_tool_token }), data: false },
+      ...["attendance", "leave_balance", "leave_status", "permission", "overtime", "payroll", "shift_details"].map((action) => ({ name: action, path: "/api/ai/yazhini/tool-data", body: (session) => ({ callId: session.clocked_call_id, toolToken: session.clocked_tool_token, action }), data: true })),
+      { name: "hr_ticket", path: "/api/ai/yazhini/tool-ticket", body: (session) => ({ callId: session.clocked_call_id, toolToken: session.clocked_tool_token, subject: "Synthetic Yazhini integration test", description: "Synthetic support ticket created by the Alpha integration test." }), data: true },
+      { name: "hr_escalation", path: "/api/ai/yazhini/tool-escalation", body: (session) => ({ callId: session.clocked_call_id, toolToken: session.clocked_tool_token, subject: "Synthetic Yazhini integration test escalation", description: "Synthetic escalation created by the Alpha integration test." }), data: true },
+      { name: "outcome_capture", path: "/api/ai/yazhini/tool-outcome", body: (session) => ({ callId: session.clocked_call_id, toolToken: session.clocked_tool_token, outcomeCode: "SYNTHETIC_TEST", employeeResponse: "Synthetic response only." }), data: true },
     ];
     if (toolCalls.length !== 11) fail("The HRMS tool inventory does not contain exactly 11 entries.");
-    const unverifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(callIdUnverified));
-    const verifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(callId));
+    const unverifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(unverifiedSession));
+    const verifiedStatus = await request(toolCalls[0].path, toolCalls[0].body(verifiedSession));
     requireHttpStatus("identity_status", "unverified", 200, unverifiedStatus.status);
     requireHttpStatus("identity_status", "verified", 200, verifiedStatus.status);
     if (unverifiedStatus.data?.data?.verified !== false || verifiedStatus.data?.data?.verified !== true) fail("Identity status did not distinguish synthetic verified and unverified call sessions.");
     out("TOOL=identity_status;unverified=200-denied-state;verified=200-continue");
     for (const tool of toolCalls.slice(1)) {
-      const denied = await request(tool.path, tool.body(callIdUnverified));
+      const denied = await request(tool.path, tool.body(unverifiedSession));
       requireHttpStatus(tool.name, "unverified", 403, denied.status);
-      const accepted = await request(tool.path, tool.body(callId));
+      const accepted = await request(tool.path, tool.body(verifiedSession));
       const expectedStatus = expectedToolStatus(tool.name);
       requireHttpStatus(tool.name, "verified", expectedStatus, accepted.status);
       if (accepted.data?.success !== true) fail(`Verified synthetic call did not pass ${tool.name}.`);
