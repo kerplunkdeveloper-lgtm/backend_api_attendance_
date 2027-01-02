@@ -38,9 +38,19 @@ Configure the existing agent's Session Start webhook:
 - URL: `https://<alpha-backend-host>/api/ai/yazhini/session-start`
 - Header: `Authorization: Bearer <YAZHINI_EXOTEL_SESSION_WEBHOOK_TOKEN>`
 - Exotel payload: use the actual `external_id` call SID supplied by Exotel.
-- Response: `session_constants.clocked_call_id` is the opaque Clocked `YazhiniCall.id` mapped from that active Exotel SID.
+- Response: `session_constants.clocked_call_id` is the opaque Clocked `YazhiniCall.id` mapped from that active Exotel SID. `session_constants.clocked_tool_token` is a short-lived HMAC token bound to that call ID.
 
 Unknown, completed, or uncorrelated calls receive an end-call response. Never accept a call ID from spoken input.
+
+### Flow live-call SID binding requirement
+
+Connect-to-Flow does not forward the outbound request's `CustomField` to the Voicebot Session Start `custom_parameters`; Exotel documents that `CustomField` is available through a Passthru applet after answer. To bind an answered call before Session Start, the active flow must place a Passthru applet before the Voicebot applet and configure a POST to:
+
+```text
+https://<alpha-backend-host>/api/ai/yazhini/provider-passthru?token=<YAZHINI_EXOTEL_CALLBACK_TOKEN>
+```
+
+The applet must send its standard form-encoded fields, including `CallSid` and `CustomField`, and continue on the handler's empty HTTP 200 response. The outbound request's `CustomField` is `yazhini:<YazhiniCall.id>`. Do not use `StatusCallback` for live-start correlation because Flow mode's default callback is terminal-only. Keep `YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED=false` until this exact pre-Voicebot Passthru path, Session Start mapping, and fail-closed behavior are verified with synthetic fixtures in the provider's draft flow.
 
 ## Isolated Session Start diagnostic
 
@@ -83,29 +93,29 @@ aws ssm put-parameter --name '/clocked/alpha/YAZHINI_EXOTEL_SESSION_END_WEBHOOK_
 unset YAZHINI_EXOTEL_SESSION_END_WEBHOOK_TOKEN
 ```
 
-If alpha injects secrets from a different SSM path or secret manager, use that existing mechanism and do not put the value in a repository, deployment command argument visible in shell history, or Exotel request body. Configure Exotel's Session End webhook Bearer credential from the same protected secret value. Confirm the alpha deployment has applied migration `20261230130000_yazhini_session_end_reports` before enabling the webhook. Keep `YAZHINI_LIVE_CALLS_ENABLED=false`, `YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED=false`, and `YAZHINI_OTP_DELIVERY_ENABLED=false` during synthetic callback validation.
+If alpha injects secrets from a different SSM path or secret manager, use that existing mechanism and do not put the value in a repository, deployment command argument visible in shell history, or Exotel request body. Configure Exotel's Session End webhook Bearer credential from the same protected secret value. Confirm the alpha deployment has applied migrations `20261230130000_yazhini_session_end_reports` and `20270101150000_yazhini_dispatch_idempotency` before enabling the webhook or dispatch API. Keep `YAZHINI_LIVE_CALLS_ENABLED=false`, `YAZHINI_EXOTEL_CALL_CONTEXT_BRIDGE_VERIFIED=false`, and `YAZHINI_OTP_DELIVERY_ENABLED=false` during synthetic callback validation.
 
 Validation steps: confirm the alpha URL setting above; test each fixture in the Draft agent and record Exotel's validation text; then restore the production Session Start URL. Do not roll out the agent or place a live call for this schema check.
 
 ## Exotel HTTP tools
 
-For each Exotel HTTP tool, add `x-yazhini-tool-secret` as a constant header from the Exotel integration's protected credential store. Every request body's `callId` must use the Dynamic Variable `session_constants.clocked_call_id`. Never map that field from an LLM Prompt.
+The HTTP tool configuration screen may expose header names and types without a usable header value field. The backend therefore supports a per-call tool credential returned by the authenticated Session Start webhook. For every tool, include `toolToken` in the JSON body as Dynamic Variable `session_constants.clocked_tool_token`, and `callId` as Dynamic Variable `session_constants.clocked_call_id`. Never map either field from an LLM Prompt. The credential is signed by the server-only `YAZHINI_TOOL_SHARED_SECRET`, expires after one hour, and is bound to that exact call. The existing `x-yazhini-tool-secret` header remains accepted for older configured agents, but is not required for this per-call flow.
 
 | Tool | Method and path | Request body | Notes |
 | --- | --- | --- | --- |
-| Identity status | `POST /api/ai/yazhini/tool-identity-status` | `{"callId":"<session_constants.clocked_call_id>"}` | Returns whether to continue or ask the employee to open Clocked. It returns no HR data. |
-| Attendance | `POST /api/ai/yazhini/tool-data` | `{"callId":"<session_constants.clocked_call_id>","action":"attendance"}` | Employee's own recent attendance; location fields are omitted. |
-| Leave balance | Same | `{"callId":"<session_constants.clocked_call_id>","action":"leave_balance"}` | Calls the existing leave service. |
-| Leave status | Same | `{"callId":"<session_constants.clocked_call_id>","action":"leave_status"}` | Calls the existing leave service. |
-| Permission | Same | `{"callId":"<session_constants.clocked_call_id>","action":"permission"}` | Read-only employee permission history and allowance. |
-| Overtime | Same | `{"callId":"<session_constants.clocked_call_id>","action":"overtime"}` | Read-only employee overtime history. |
-| Payroll | Same | `{"callId":"<session_constants.clocked_call_id>","action":"payroll"}` | Employee's disbursed payslip summary only. |
-| Shift details | Same | `{"callId":"<session_constants.clocked_call_id>","action":"shift_details"}` | Uses the employee's assigned shift. |
-| HR ticket | `POST /api/ai/yazhini/tool-ticket` | `{"callId":"<session_constants.clocked_call_id>","subject":"<LLM Prompt>","description":"<LLM Prompt>"}` | Creates a ticket via the existing support service. Returns only reference, subject, and status. |
-| HR escalation | `POST /api/ai/yazhini/tool-escalation` | `{"callId":"<session_constants.clocked_call_id>","subject":"<optional LLM Prompt>","description":"<LLM Prompt>"}` | Creates an urgent HR ticket via the existing support service. |
-| Outcome capture | `POST /api/ai/yazhini/tool-outcome` | `{"callId":"<session_constants.clocked_call_id>","outcomeCode":"<LLM Prompt>","employeeResponse":"<LLM Prompt>"}` | Active verified call only; do not ask for or store OTPs here. |
+| Identity status | `POST /api/ai/yazhini/tool-identity-status` | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>"}` | Returns whether to continue or ask the employee to open Clocked. It returns no HR data. |
+| Attendance | `POST /api/ai/yazhini/tool-data` | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"attendance"}` | Employee's own recent attendance; location fields are omitted. |
+| Leave balance | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"leave_balance"}` | Calls the existing leave service. |
+| Leave status | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"leave_status"}` | Calls the existing leave service. |
+| Permission | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"permission"}` | Read-only employee permission history and allowance. |
+| Overtime | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"overtime"}` | Read-only employee overtime history. |
+| Payroll | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"payroll"}` | Employee's disbursed payslip summary only. |
+| Shift details | Same | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","action":"shift_details"}` | Uses the employee's assigned shift. |
+| HR ticket | `POST /api/ai/yazhini/tool-ticket` | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","subject":"<LLM Prompt>","description":"<LLM Prompt>"}` | Creates a ticket via the existing support service. Returns only reference, subject, and status. |
+| HR escalation | `POST /api/ai/yazhini/tool-escalation` | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","subject":"<optional LLM Prompt>","description":"<LLM Prompt>"}` | Creates an urgent HR ticket via the existing support service. |
+| Outcome capture | `POST /api/ai/yazhini/tool-outcome` | `{"callId":"<session_constants.clocked_call_id>","toolToken":"<session_constants.clocked_tool_token>","outcomeCode":"<LLM Prompt>","employeeResponse":"<LLM Prompt>"}` | Active verified call only; do not ask for or store OTPs here. |
 
-Use `Content-Type: application/json`. All data, ticket, escalation, and outcome tools reject calls without an unexpired employee verification for that exact active call. Exotel tool parameters and session-variable substitution are documented in [Exotel HTTP tools](https://docs.exotel.com/intelligent-voice-agents/connect-your-agent-to-your-systems-with-tools) and [Session Start variables](https://docs.exotel.com/intelligent-voice-agents/send-call-events-to-your-systems).
+Use `Content-Type: application/json`. Add the same `toolToken` Dynamic Variable to the leave balance, leave status, permission, overtime, payroll, shift details, and any context tool body. All data, ticket, escalation, and outcome tools reject calls without an unexpired employee verification for that exact active call. Exotel tool parameter mapping supports Dynamic Variables, and Session Start values are available as session constants in Exotel's documented workflow.
 
 ## Employee verification in the Clocked app
 

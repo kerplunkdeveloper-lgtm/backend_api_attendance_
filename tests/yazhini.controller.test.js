@@ -33,6 +33,8 @@ const response = () => ({
     this.body = body;
     return this;
   },
+  type() { return this; },
+  send(body) { this.body = body; return this; },
 });
 
 test("webhook decodes synthetic callback bodies", async (t) => {
@@ -42,8 +44,10 @@ test("webhook decodes synthetic callback bodies", async (t) => {
     (token) => token === "synthetic-token",
   );
   const events = [];
-  t.mock.method(yazhini, "processExotelStatus", async (event) => {
+  const forwardedCallIds = [];
+  t.mock.method(yazhini, "processExotelStatus", async (event, _db, clockedCallId) => {
     events.push(event);
+    forwardedCallIds.push(clockedCallId);
   });
   const cases = [
     ["application/json", '{"CallSid":"synthetic-sid","Status":"completed"}'],
@@ -60,7 +64,7 @@ test("webhook decodes synthetic callback bodies", async (t) => {
     const res = response();
     await controller.yazhiniWebhook(
       {
-        query: { token: "synthetic-token" },
+        query: { token: "synthetic-token", clocked_call_id: "synthetic-clocked-row" },
         headers: { "content-type": type },
         body: Buffer.from(body),
       },
@@ -73,6 +77,7 @@ test("webhook decodes synthetic callback bodies", async (t) => {
     events,
     Array(3).fill({ CallSid: "synthetic-sid", Status: "completed" }),
   );
+  assert.deepEqual(forwardedCallIds, Array(3).fill("synthetic-clocked-row"));
   const denied = response();
   await controller.yazhiniWebhook(
     { query: { token: "bad" }, headers: {}, body: Buffer.from("{}") },
@@ -91,8 +96,26 @@ test("webhook decodes synthetic callback bodies", async (t) => {
   assert.equal(unsupported.statusCode, 415);
   assert.equal(events.length, 3);
 });
+
+test("Passthru controller accepts only token-authenticated Exotel form payloads", async (t) => {
+  const calls = [];
+  t.mock.method(yazhini, "processExotelPassthru", async (event, token) => {
+    calls.push({ event, token });
+    return { accepted: token === "synthetic-token" };
+  });
+  const res = response();
+  await controller.yazhiniPassthru({
+    method: "POST",
+    query: { token: "synthetic-token" },
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: Buffer.from("CallSid=CA-synthetic&CustomField=yazhini%3Aclocked-row"),
+  }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body, "");
+  assert.deepEqual(calls, [{ event: { CallSid: "CA-synthetic", CustomField: "yazhini:clocked-row" }, token: "synthetic-token" }]);
+});
 test("tool controllers forward synthetic inputs and return results", async (t) => {
-  const input = { callId: "synthetic-call" };
+  const input = { callId: "synthetic-call", toolToken: "synthetic-per-call-token" };
   const secret = "synthetic-secret";
   const received = [];
   t.mock.method(yazhini, "getCallContext", async (...args) => {
@@ -109,8 +132,8 @@ test("tool controllers forward synthetic inputs and return results", async (t) =
   const capture = response();
   await controller.yazhiniToolCapture(req, capture);
   assert.deepEqual(received, [
-    ["context", input, secret],
-    ["capture", input, secret],
+    ["context", input, { header: secret, token: "synthetic-per-call-token" }],
+    ["capture", input, { header: secret, token: "synthetic-per-call-token" }],
   ]);
   assert.deepEqual(context.body, {
     success: true,
@@ -133,7 +156,7 @@ test("tool controller maps a synthetic service denial", async (t) => {
     { body: { callId: "synthetic-call" }, headers: {} },
     res,
   );
-  assert.equal(seen, undefined);
+  assert.deepEqual(seen, { header: undefined, token: undefined });
   assert.equal(res.statusCode, 401);
   assert.equal(res.body.success, false);
   assert.equal(res.body.code, "DENIED");

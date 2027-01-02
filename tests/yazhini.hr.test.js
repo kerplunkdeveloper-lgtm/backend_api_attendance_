@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const hr = require("../src/services/yazhini-hr.service");
+const yazhini = require("../src/services/yazhini.service");
 
 const config = {
   enabled: true,
@@ -173,4 +174,12 @@ test("verified tool access rejects expired or unmatched call context", async () 
   const { db } = fixture();
   await assert.rejects(() => hr.getVerifiedCall("call-a", "wrong", db), { statusCode: 401 });
   await assert.rejects(() => hr.getVerifiedCall("call-a", "synthetic-tool-secret", db), { statusCode: 403, code: "YAZHINI_IDENTITY_REQUIRED" });
+});
+
+test("per-call Session Start tool token authenticates identity status without a configured static header value", async () => {
+  process.env.YAZHINI_TOOL_SHARED_SECRET = "synthetic-tool-secret";
+  const token = yazhini.createToolToken("call-a");
+  const db = { yazhiniCall: { findFirst: async () => ({ identityVerifiedUntil: new Date(Date.now() + 60000) }) } };
+  assert.deepEqual(await hr.getIdentityStatus("call-a", { token }, db), { verified: true, action: "continue" });
+  await assert.rejects(() => hr.getIdentityStatus("different-call", { token }, db), { statusCode: 401, code: "INVALID_TOOL_CREDENTIALS" });
 });
